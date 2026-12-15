@@ -103,6 +103,8 @@ export default function ClientStatement() {
 
   const [exporting, setExporting] = useState('')
   const [codeInput, setCodeInput] = useState('')
+  const [codeTakenBy, setCodeTakenBy] = useState(null)   // name of the party already using codeInput
+  const [codeChecking, setCodeChecking] = useState(false)
   const [savingSetting, setSavingSetting] = useState(false)
   const sheetRef = useRef(null)
 
@@ -265,10 +267,52 @@ export default function ClientStatement() {
     showToast(next ? 'Statement turned ON for this client' : 'Statement turned OFF for this client')
   }
 
+  // Which other party (same platform) already uses this code, if any.
+  async function findPartyWithCode(code) {
+    const { data, error: qErr } = await supabase.from('clients').select('name')
+      .eq('platform', activePlatform).eq('party_code', code).neq('id', client.id).limit(1)
+    if (qErr) throw qErr
+    return data && data.length ? data[0].name : null
+  }
+
+  // Check for a duplicate while the admin types (short delay so it doesn't query on every key).
+  useEffect(() => {
+    if (!isAdmin || !client || client.party_code || !('party_code' in client)) return
+    const code = codeInput.trim().toUpperCase()
+    setCodeTakenBy(null)
+    if (!/^[A-Z0-9]{1,10}$/.test(code)) { setCodeChecking(false); return }
+    let cancelled = false
+    setCodeChecking(true)
+    const t = setTimeout(async () => {
+      try {
+        const name = await findPartyWithCode(code)
+        if (!cancelled) setCodeTakenBy(name)
+      } catch (e) {
+        console.error('Party code check failed:', e)
+      } finally {
+        if (!cancelled) setCodeChecking(false)
+      }
+    }, 300)
+    return () => { cancelled = true; clearTimeout(t) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codeInput, client?.id, client?.party_code, isAdmin, activePlatform])
+
   async function savePartyCode() {
     if (!isAdmin || !client || client.party_code) return
     const code = codeInput.trim().toUpperCase()
     if (!/^[A-Z0-9]{1,10}$/.test(code)) { showToast('Code must be 1–10 letters or digits', 'error'); return }
+    // Fresh check right before saving (another admin may have just used it).
+    try {
+      const takenBy = await findPartyWithCode(code)
+      if (takenBy) {
+        setCodeTakenBy(takenBy)
+        showToast(`Code ${code} is already used by ${takenBy}. Choose another code.`, 'error', 4000)
+        return
+      }
+    } catch (e) {
+      showToast('Could not check the code: ' + (e.message || e), 'error', 4000)
+      return
+    }
     if (!window.confirm(`Set party code "${code}" for ${client.name}?\n\nIt cannot be changed later.`)) return
     setSavingSetting(true)
     const { error: uErr } = await supabase.from('clients')
@@ -523,7 +567,12 @@ export default function ClientStatement() {
                 Party code
                 <input value={codeInput} maxLength={10} onChange={e => setCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
                   style={{ width: 80, padding: '4px 6px', textTransform: 'uppercase' }} />
-                <button className="btn btn-sm btn-primary" disabled={savingSetting || !codeInput} onClick={savePartyCode} style={{ margin: 0 }}>Save</button>
+                <button className="btn btn-sm btn-primary" disabled={savingSetting || !codeInput || codeChecking || !!codeTakenBy} onClick={savePartyCode} style={{ margin: 0 }}>Save</button>
+                {codeTakenBy && (
+                  <span style={{ color: 'var(--danger-color, #dc2626)', fontSize: 12, fontWeight: 600 }}>
+                    ⚠️ Already used by {codeTakenBy}
+                  </span>
+                )}
               </span>
             )}
           </div>
