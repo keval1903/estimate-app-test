@@ -459,7 +459,11 @@ body {
   font-size: 14px;
   font-weight: 600;
   z-index: 99999;
-  white-space: nowrap;
+  white-space: normal;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+  line-height: 1.35;
   animation: fadeInUp 0.2s ease;
 }
 
