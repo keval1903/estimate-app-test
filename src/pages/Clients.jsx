@@ -335,6 +335,11 @@ export default function Clients() {
                             ₹ {Math.abs(c.balance).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {c.balance > 0 ? 'Dr' : (c.balance < 0 ? 'Cr' : '')}
                           </div>
                         </div>
+                        {(role === 'ADMIN' || (role === 'STAFF' && c.ledger_sheet_enabled)) && (
+                          <button className="btn btn-ghost btn-sm" style={{ padding: '6px', opacity: c.ledger_sheet_enabled ? 1 : 0.55 }} title={c.ledger_sheet_enabled ? 'Statement (ledger sheet)' : 'Statement (off for staff – admin can turn it on)'} onClick={(e) => { e.stopPropagation(); navigate(`/${activePlatform}/clients/${c.id}/statement`); }}>
+                            📄 Statement
+                          </button>
+                        )}
                         <button className="btn btn-ghost btn-sm" style={{ color: '#3b82f6', padding: '6px' }} title="Edit Client" onClick={(e) => handleEditClick(c, e)}>
                           ✏️
                         </button>

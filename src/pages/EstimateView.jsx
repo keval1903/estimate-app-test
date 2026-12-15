@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
 import { formatBillNumber } from '../lib/formatters'
+import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
 
 
 function getInternalItemName(item, docType) {
@@ -349,6 +350,7 @@ export default function EstimateView() {
 
   async function handleConvertToEstimate() {
     if (!window.confirm('Convert this Quotation to an Estimate? Stock will be deducted.')) return
+    const deliveryName = await askDeliveryName(activePlatform, estimate?.client_id)
     setConverting(true)
     try {
       const { data: allProducts } = await supabase.from('products').select('*')
@@ -429,6 +431,7 @@ export default function EstimateView() {
         }
       }
 
+      await saveDeliveryName(activePlatform, id, deliveryName)
       showToast('Converted to Estimate & Stock Deducted ✓')
 
       // Reload the page to ensure all balances and references are fetched correctly

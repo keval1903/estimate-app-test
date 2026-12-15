@@ -804,6 +804,11 @@ export default function ClientLedger() {
                   }}>
                     + Add Payment
                   </button>
+                  {(role === 'ADMIN' || (role === 'STAFF' && client?.ledger_sheet_enabled)) && (
+                    <button className="btn btn-sm" style={{ padding: '6px 12px', margin: 0 }} onClick={() => navigate(`/${activePlatform}/clients/${id}/statement`)}>
+                      📄 Statement
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

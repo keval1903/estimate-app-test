@@ -116,6 +116,10 @@ export default function CreateEstimate() {
   const [clientName, setClientName] = useState('')
   const [clientMobile, setClientMobile] = useState('')
   const [orderBy, setOrderBy] = useState('')
+  // Delivery person (ledger sheet only; saved separately after the bill, never printed on the bill)
+  const [receivedBy, setReceivedBy] = useState('')
+  const originalReceivedByRef = useRef('')
+  const [receivedBySuggestions, setReceivedBySuggestions] = useState([])
   const [preparedBy, setPreparedBy] = useState(alias || '')
   const [siteName, setSiteName] = useState('')
   const [items, setItems, undoItems, redoItems, resetItems, canUndo, canRedo] = useHistory([])
@@ -505,6 +509,8 @@ export default function CreateEstimate() {
           setClientName(parsedDraft.clientName || parsedDraft.transport || '')
           setClientMobile(parsedDraft.clientMobile || '')
           setOrderBy(parsedDraft.orderBy || '')
+          setReceivedBy(parsedDraft.receivedBy ?? (est.received_by || ''))
+          originalReceivedByRef.current = est.received_by || ''
           setPreparedBy(parsedDraft.preparedBy || '')
           setSiteName(parsedDraft.siteName || '')
           setDocType(est.type || 'ESTIMATE')
@@ -518,6 +524,8 @@ export default function CreateEstimate() {
           setClientName(est.client_name || est.transport || '')
           setClientMobile(est.client_mobile || '')
           setOrderBy(est.order_by || '')
+          setReceivedBy(est.received_by || '')
+          originalReceivedByRef.current = est.received_by || ''
           setPreparedBy(est.prepared_by || '')
           setSiteName(est.site_name || '')
           setDocType(est.type || 'ESTIMATE')
@@ -533,6 +541,7 @@ export default function CreateEstimate() {
           setClientName(parsedDraft.clientName || parsedDraft.transport || '')
           setClientMobile(parsedDraft.clientMobile || '')
           setOrderBy(parsedDraft.orderBy || '')
+          setReceivedBy(parsedDraft.receivedBy || '')
           setPreparedBy(parsedDraft.preparedBy || '')
           setSiteName(parsedDraft.siteName || '')
           resetItems(parsedDraft.items || [])
@@ -593,10 +602,10 @@ export default function CreateEstimate() {
         return
       }
       localStorage.setItem(draftKey, JSON.stringify({
-        billDate, clientName, clientMobile, orderBy, preparedBy, siteName, items, gstPercent
+        billDate, clientName, clientMobile, orderBy, receivedBy, preparedBy, siteName, items, gstPercent
       }))
     }
-  }, [docType, billDate, clientName, clientMobile, orderBy, preparedBy, siteName, items, gstPercent, draftKey, loading])
+  }, [docType, billDate, clientName, clientMobile, orderBy, receivedBy, preparedBy, siteName, items, gstPercent, draftKey, loading])
 
   // ── Discard Draft & Reset ──
   const handleDiscardDraft = async () => {
@@ -613,6 +622,8 @@ export default function CreateEstimate() {
         setClientName(est.client_name || est.transport || '')
         setClientMobile(est.client_mobile || '')
         setOrderBy(est.order_by || '')
+        setReceivedBy(est.received_by || '')
+        originalReceivedByRef.current = est.received_by || ''
         setPreparedBy(est.prepared_by || '')
         setSiteName(est.site_name || '')
         setDocType(est.type || 'ESTIMATE')
@@ -649,6 +660,7 @@ export default function CreateEstimate() {
       setClientName('')
       setClientMobile('')
       setOrderBy('')
+      setReceivedBy('')
       setPreparedBy(alias || '')
       setSiteName('')
       resetItems([])
@@ -690,6 +702,39 @@ export default function CreateEstimate() {
     setProductSuggestions(rankByMatch(results, q, p => p.display_label || p.product_name))
     setSuggestionIdx(-1)
   }, [productSearch, searchOptions])
+
+  // ── Earlier "Delivered To" names for the selected client (keeps spelling consistent) ──
+  useEffect(() => {
+    const cName = clientName.trim().toUpperCase()
+    const found = cName ? allClients.find(c => c.name === cName) : null
+    if (!found) { setReceivedBySuggestions([]); return }
+    let cancelled = false
+    const t = setTimeout(async () => {
+      const { data, error } = await supabase.from('estimates').select('received_by')
+        .eq('platform', activePlatform).eq('client_id', found.id).not('received_by', 'is', null).limit(500)
+      if (cancelled || error) return
+      const counts = new Map()
+      for (const r of data || []) counts.set(r.received_by, (counts.get(r.received_by) || 0) + 1)
+      setReceivedBySuggestions([...counts.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n))
+    }, 300)
+    return () => { cancelled = true; clearTimeout(t) }
+  }, [clientName, allClients, activePlatform])
+
+  // Save "Delivered To" as a separate small update AFTER the bill is saved.
+  // A failure here never undoes or blocks the bill.
+  async function saveReceivedByAfterBill(estimateId) {
+    if (!estimateId || docType !== 'ESTIMATE') return
+    const name = receivedBy.trim().toUpperCase() || null
+    if ((name || '') === (originalReceivedByRef.current || '')) return
+    try {
+      const { error } = await supabase.from('estimates')
+        .update({ received_by: name }).eq('id', estimateId).eq('platform', activePlatform)
+      if (error) throw error
+    } catch (e) {
+      console.error('Delivered To save failed:', e)
+      window.alert('The bill was saved, but the "Delivered To" name could not be saved.\nYou can add it later from the client\'s Statement.')
+    }
+  }
 
   // ── Client search ──
   useEffect(() => {
@@ -1360,6 +1405,7 @@ export default function CreateEstimate() {
         await saveSite(siteName.trim().toUpperCase())
         localStorage.removeItem(draftKey) // clear draft on success
         showToast(`${docType === 'QUOTATION' ? 'Quotation' : 'Estimate'} updated ✓`)
+        await saveReceivedByAfterBill(id)
         navigate(`/${activePlatform}/estimate/view/${id}`)
 
       } else {
@@ -1425,6 +1471,7 @@ export default function CreateEstimate() {
             await saveSite(siteName.trim().toUpperCase())
             localStorage.removeItem(draftKey) 
             showToast(`${docType === 'QUOTATION' ? 'Quotation' : 'Estimate'} created from Enquiry ✓`)
+            await saveReceivedByAfterBill(estResult?.estimate_id)
             navigate(`/${activePlatform}/estimate/view/${estResult.estimate_id}`)
             return;
         }
@@ -1555,6 +1602,7 @@ export default function CreateEstimate() {
         await saveSite(siteName.trim().toUpperCase())
         localStorage.removeItem(draftKey) // clear draft on success
         showToast(`${docType === 'QUOTATION' ? 'Quotation' : docType === 'RETURN' ? 'Sales Return' : 'Estimate'} saved ✓`)
+        await saveReceivedByAfterBill(est.id)
         navigate(`/${activePlatform}/estimate/view/${est.id}`)
       }
     } catch (err) {
@@ -1744,6 +1792,17 @@ export default function CreateEstimate() {
                 placeholder="Order by (optional)" style={{ textTransform: 'uppercase' }} />
             </div>
           </div>
+
+          {docType === 'ESTIMATE' && (
+            <div className="field">
+              <label>Delivered To <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>(shown only on the ledger sheet)</span></label>
+              <input type="text" value={receivedBy} onChange={e => setReceivedBy(e.target.value.toUpperCase())}
+                list="received-by-options" placeholder="Person taking delivery (optional)" style={{ textTransform: 'uppercase' }} />
+              <datalist id="received-by-options">
+                {receivedBySuggestions.map(n => <option key={n} value={n} />)}
+              </datalist>
+            </div>
+          )}
 
           <div className="field">
             <label>Prepared By *</label>

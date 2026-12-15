@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
 import { restoreStockForEstimates } from '../lib/stockUtils.js'
+import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
 import { isFuzzyMatch } from '../lib/searchUtils'
 import { formatBillNumber } from '../lib/formatters'
 
@@ -151,6 +152,7 @@ export default function EstimateList() {
 
   async function handleQuickConvert(est) {
     if (!window.confirm(`Convert Quotation #${formatBillNumber(est.bill_number)} to an Estimate? Stock will be deducted.`)) return
+    const deliveryName = await askDeliveryName(activePlatform, est.client_id)
     setConvertingId(est.id)
     try {
       const { data: items } = await supabase.from('estimate_items').select('*').eq('estimate_id', est.id).order('serial_number')
@@ -225,6 +227,7 @@ export default function EstimateList() {
         }
       }
 
+      await saveDeliveryName(activePlatform, est.id, deliveryName)
       showToast('Converted to Estimate & Stock Deducted ✓')
       fetchEstimates()
     } catch (e) {
