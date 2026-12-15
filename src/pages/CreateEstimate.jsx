@@ -1080,7 +1080,7 @@ export default function CreateEstimate() {
       }
     }
 
-    // Stock limit validation check
+    // Stock check: warn only — stock is allowed to go negative
     if (itemForm.has_stock) {
       const availStock = Number(itemForm.stock || 0)
       const requestedQty = isPieceBased ? (parseFloat(itemForm.nos) || 0) : (parseFloat(itemForm.quantity) || 0)
@@ -1096,12 +1096,7 @@ export default function CreateEstimate() {
       const totalRequested = otherItemsQty + requestedQty
       if (totalRequested > availStock) {
         const unit = isPieceBased ? 'Nos.' : (itemForm.unit_snapshot || 'units')
-        if (otherItemsQty > 0) {
-          showToast(`Cannot add! ${itemForm.product_name_snapshot} has ${availStock} ${unit} stock (${otherItemsQty} already added to this bill).`, 'error')
-        } else {
-          showToast(`Cannot add! ${itemForm.product_name_snapshot} has only ${availStock} ${unit} available in stock.`, 'error')
-        }
-        return
+        showToast(`Low stock: ${itemForm.product_name_snapshot} has ${availStock} ${unit} (requested ${totalRequested}). Stock will go negative.`, 'warning', 4000)
       }
     }
 
@@ -1170,12 +1165,7 @@ export default function CreateEstimate() {
         const totalRequested = otherItemsQty + requestedQty
         if (totalRequested > availStock) {
           const unit = isPieceBased ? 'Nos.' : (item.unit_snapshot || 'units')
-          if (otherItemsQty > 0) {
-            showToast(`Cannot add! ${item.product_name_snapshot} has ${availStock} ${unit} stock (${otherItemsQty} already added to this bill).`, 'error')
-          } else {
-            showToast(`Cannot add! ${item.product_name_snapshot} has only ${availStock} ${unit} available in stock.`, 'error')
-          }
-          return
+          showToast(`Low stock: ${item.product_name_snapshot} has ${availStock} ${unit} (requested ${totalRequested}). Stock will go negative.`, 'warning', 4000)
         }
       }
     }

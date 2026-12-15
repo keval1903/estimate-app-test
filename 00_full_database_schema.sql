@@ -2327,11 +2327,6 @@ BEGIN
                         ELSE -v_qty
                     END;
 
-                    IF v_delta < 0 AND v_rec.stock + v_delta < 0 THEN
-                        RAISE EXCEPTION
-                            'Insufficient stock while deleting return. Product %, current %, required %',
-                            v_rec.id, v_rec.stock, ABS(v_delta);
-                    END IF;
 
                     UPDATE public.products
                     SET stock = COALESCE(stock, 0) + v_delta
@@ -2771,11 +2766,6 @@ BEGIN
             v_delta := v_new_effect - v_old_effect;
 
             IF v_delta <> 0 THEN
-                IF v_delta < 0 AND v_rec.stock + v_delta < 0 THEN
-                    RAISE EXCEPTION
-                        'Insufficient stock. Product %, current %, required deduction %',
-                        v_rec.id, v_rec.stock, ABS(v_delta);
-                END IF;
 
                 UPDATE public.products
                 SET stock = COALESCE(stock, 0) + v_delta
@@ -3231,11 +3221,6 @@ BEGIN
                         ELSE -v_qty
                     END;
 
-                    IF v_delta < 0 AND v_rec.stock + v_delta < 0 THEN
-                        RAISE EXCEPTION
-                            'Insufficient stock while deleting return. Product %, current %, required %',
-                            v_rec.id, v_rec.stock, ABS(v_delta);
-                    END IF;
 
                     UPDATE public.products
                     SET stock = COALESCE(stock, 0) + v_delta
@@ -3680,11 +3665,6 @@ BEGIN
             v_delta := v_new_effect - v_old_effect;
 
             IF v_delta <> 0 THEN
-                IF v_delta < 0 AND v_rec.stock + v_delta < 0 THEN
-                    RAISE EXCEPTION
-                        'Insufficient stock. Product %, current %, required deduction %',
-                        v_rec.id, v_rec.stock, ABS(v_delta);
-                END IF;
 
                 UPDATE public.products
                 SET stock = COALESCE(stock, 0) + v_delta
@@ -11840,11 +11820,6 @@ BEGIN
                         ELSE -v_qty
                     END;
 
-                    IF v_delta < 0 AND v_rec.stock + v_delta < 0 THEN
-                        RAISE EXCEPTION
-                            'Insufficient stock while deleting return. Product %, current %, required %',
-                            v_rec.id, v_rec.stock, ABS(v_delta);
-                    END IF;
 
                     UPDATE public.products
                     SET stock = COALESCE(stock, 0) + v_delta
@@ -12632,11 +12607,6 @@ BEGIN
             v_delta := v_new_effect - v_old_effect;
 
             IF v_delta <> 0 THEN
-                IF v_delta < 0 AND v_rec.stock + v_delta < 0 THEN
-                    RAISE EXCEPTION
-                        'Insufficient stock. Product %, current %, required deduction %',
-                        v_rec.id, v_rec.stock, ABS(v_delta);
-                END IF;
 
                 UPDATE public.products
                 SET stock = COALESCE(stock, 0) + v_delta

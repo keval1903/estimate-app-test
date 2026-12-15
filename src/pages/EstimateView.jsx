@@ -355,23 +355,7 @@ export default function EstimateView() {
       const prodMap = {}
       for (const p of (allProducts || [])) prodMap[p.id] = p
 
-      // 1. Check stock sufficiency for all items first
-      const reqByProd = {}
-      for (const it of items) {
-        if (it.product_id && prodMap[it.product_id] && prodMap[it.product_id].has_stock) {
-          const reqQty = (it.calculation_type_snapshot === 'SQFT' || it.calculation_type_snapshot === 'INCH' || it.calculation_type_snapshot === 'FEET') ? (parseFloat(it.nos) || 0) : (parseFloat(it.quantity) || 0)
-          reqByProd[it.product_id] = (reqByProd[it.product_id] || 0) + reqQty
-        }
-      }
-      for (const [prodId, totalReqQty] of Object.entries(reqByProd)) {
-        const p = prodMap[prodId]
-        const avail = Number(p.stock || 0)
-        if (totalReqQty > avail) {
-          showToast(`Cannot convert! Insufficient stock for ${p.product_name}. Required: ${totalReqQty} ${p.unit}, Available: ${avail} ${p.unit}.`, 'error')
-          setConverting(false)
-          return
-        }
-      }
+      // 1. No stock sufficiency check: stock is allowed to go negative
 
       // 2. Perform stock deduction
       for (const it of items) {
