@@ -8,7 +8,7 @@
 //   - estimates.received_by       (delivery person name; staff + admin)
 //   - clients.ledger_sheet_enabled (admin only)
 //   - clients.party_code           (admin only, set once then locked by the database)
-//   - payments (new row via "Add Payment", same fields as ClientLedger's Add Payment)
+//   - payments (Add / Edit Payment, same fields as ClientLedger's payment form)
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -108,6 +108,7 @@ export default function ClientStatement() {
 
   // Add Payment (same fields and table as ClientLedger)
   const [showPay, setShowPay] = useState(false)
+  const [editPaymentId, setEditPaymentId] = useState(null)
   const [payDate, setPayDate] = useState(todayLocal())
   const [payAmount, setPayAmount] = useState('')
   const [payMode, setPayMode] = useState('Cash')
@@ -286,15 +287,16 @@ export default function ClientStatement() {
     e.preventDefault()
     if (!payAmount || paySaving) return
     setPaySaving(true)
-    const { error: pErr } = await supabase.from('payments').insert([{
-      platform: activePlatform,
-      client_id: id,
+    const fields = {
       payment_date: payDate,
       amount: payAmount,
       payment_mode: payMode,
-      reference_number: '',
       description: payDesc
-    }])
+    }
+    const { error: pErr } = editPaymentId
+      // Edit: only the form's fields change; reference number etc. are kept.
+      ? await supabase.from('payments').update(fields).eq('id', editPaymentId).eq('platform', activePlatform).eq('client_id', id)
+      : await supabase.from('payments').insert([{ platform: activePlatform, client_id: id, reference_number: '', ...fields }])
     if (pErr) { setPaySaving(false); showToast('Could not save payment: ' + pErr.message, 'error', 4000); return }
     try {
       const pay = await fetchAll(() => supabase.from('payments')
@@ -307,7 +309,28 @@ export default function ClientStatement() {
     setShowPay(false)
     setPayAmount('')
     setPayDesc('Payment Received')
-    showToast('Payment saved ✓')
+    showToast(editPaymentId ? 'Payment updated ✓' : 'Payment saved ✓')
+    setEditPaymentId(null)
+  }
+
+  function openAddPayment() {
+    setEditPaymentId(null)
+    setPayDate(todayLocal())
+    setPayAmount('')
+    setPayMode('Cash')
+    setPayDesc('Payment Received')
+    setShowPay(true)
+  }
+
+  function openEditPayment(paymentId) {
+    const p = payments.find(x => x.id === paymentId)
+    if (!p) return
+    setEditPaymentId(p.id)
+    setPayDate(String(p.payment_date || '').split('T')[0] || todayLocal())
+    setPayAmount(p.amount ?? '')
+    setPayMode(p.payment_mode || 'Cash')
+    setPayDesc(p.description || '')
+    setShowPay(true)
   }
 
   // ── Export (sheet only: no summary boxes, filters, buttons or edit controls) ──
@@ -541,7 +564,7 @@ export default function ClientStatement() {
           <button className="btn btn-sm" disabled={!!exporting || pageLoading || !page} onClick={handlePDF}>{exporting === 'pdf' ? '...' : '📄 PDF'}</button>
           <button className="btn btn-sm" disabled={!!exporting || pageLoading || !page} onClick={handleImage}>{exporting === 'img' ? '...' : '🖼️ Image'}</button>
           <button className="btn btn-whatsapp btn-sm" disabled={!!exporting || pageLoading || !page} onClick={handleWhatsApp}>{exporting === 'whatsapp' ? '...' : '💬 WhatsApp'}</button>
-          <button className="btn btn-sm btn-primary" style={{ margin: 0 }} onClick={() => { setPayDate(todayLocal()); setPayAmount(''); setPayMode('Cash'); setPayDesc('Payment Received'); setShowPay(true) }}>+ Add Payment</button>
+          <button className="btn btn-sm btn-primary" style={{ margin: 0 }} onClick={openAddPayment}>+ Add Payment</button>
           <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>Shares the sheet below exactly as shown.</span>
         </div>
 
@@ -560,6 +583,7 @@ export default function ClientStatement() {
               nameSuggestions={nameSuggestions}
               onOpenBill={ref => navigate(`/${activePlatform}/estimate/view/${ref}`)}
               onSaveReceivedBy={hasReceivedBy ? saveReceivedBy : null}
+              onEditPayment={openEditPayment}
             />
           </div>
         )}
@@ -573,8 +597,8 @@ export default function ClientStatement() {
       <div className="page" style={{ padding: 16 }}>{body}</div>
       {showPay && (
         <div className="modal-overlay">
-          <div className="modal-content">
-            <h3 style={{ marginTop: 0 }}>Add Payment</h3>
+          <div className="modal-box" style={{ padding: '24px', borderRadius: '12px' }}>
+            <h3 style={{ marginTop: 0 }}>{editPaymentId ? 'Edit Payment' : 'Add Payment'}</h3>
             <form onSubmit={handleAddPayment} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Date</label>
@@ -587,6 +611,7 @@ export default function ClientStatement() {
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Payment Mode</label>
                 <select value={payMode} onChange={e => setPayMode(e.target.value)} style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: 4 }}>
+                  {!['Cash', 'UPI / GPay', 'Bank Transfer / NEFT', 'Cheque'].includes(payMode) && <option>{payMode}</option>}
                   <option>Cash</option>
                   <option>UPI / GPay</option>
                   <option>Bank Transfer / NEFT</option>
@@ -598,8 +623,8 @@ export default function ClientStatement() {
                 <input type="text" value={payDesc} onChange={e => setPayDesc(e.target.value)} style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: 4 }} />
               </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-                <button type="submit" className="primary-btn" style={{ flex: 1, margin: 0 }} disabled={paySaving}>{paySaving ? 'Saving...' : 'Save Payment'}</button>
-                <button type="button" className="home-btn" style={{ flex: 1, margin: 0, background: '#f1f5f9' }} onClick={() => setShowPay(false)} disabled={paySaving}>Cancel</button>
+                <button type="submit" className="btn btn-primary" style={{ flex: 1, margin: 0 }} disabled={paySaving}>{paySaving ? 'Saving...' : 'Save Payment'}</button>
+                <button type="button" className="btn btn-secondary" style={{ flex: 1, margin: 0 }} onClick={() => { setShowPay(false); setEditPaymentId(null) }} disabled={paySaving}>Cancel</button>
               </div>
             </form>
           </div>
@@ -648,7 +673,7 @@ function ReceivedByEditor({ initial, suggestions, onSave, onCancel }) {
 // The sheet itself: what the party sees. No summary boxes, filters or buttons.
 // Edit controls carry the `no-export` class and are skipped when exporting.
 // `onOpenBill` / `onSaveReceivedBy` are optional.
-export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy = {}, nameSuggestions = [], onOpenBill, onSaveReceivedBy }) {
+export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy = {}, nameSuggestions = [], onOpenBill, onSaveReceivedBy, onEditPayment }) {
   const [editingName, setEditingName] = useState(null)
   const cell = { border: '1px solid #000', padding: '3px 6px', fontSize: 13, verticalAlign: 'top' }
   const num = { ...cell, textAlign: 'right', whiteSpace: 'nowrap' }
@@ -756,7 +781,13 @@ export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy
       out.push(
         <tr key={key} {...rowProps}>
           <td style={cell}>{dateCell()}</td>
-          <td style={{ ...cell, ...(r.isDeleted ? { color: '#991b1b' } : {}) }}>{label}</td>
+          <td style={{ ...cell, ...(r.isDeleted ? { color: '#991b1b' } : {}) }}>
+            {label}
+            {onEditPayment && (r.kind === 'PAYMENT' || r.kind === 'MANUAL_DEBIT') && (
+              <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 8, padding: '0 6px' }}
+                title="Edit payment" onClick={e => { e.stopPropagation(); onEditPayment(r.ref) }}>✎</button>
+            )}
+          </td>
           <td style={num} /><td style={num} />
           <td style={num}>{amount}</td>
         </tr>
