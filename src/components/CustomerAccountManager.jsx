@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { rankByMatch } from '../lib/searchUtils';
 
 export function CustomerAccountManager({ customer, onUpdate }) {
   const [loading, setLoading] = useState(false);
@@ -223,10 +224,10 @@ export function CustomerAccountManager({ customer, onUpdate }) {
     }
   };
 
-  const filteredClients = clients.filter(c => 
+  const filteredClients = rankByMatch(clients.filter(c => 
     c.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
     (c.mobile && c.mobile.includes(searchTerm))
-  ).slice(0, 50);
+  ), searchTerm, c => [c.name, c.mobile]).slice(0, 50);
 
   return (
     <div style={{ marginTop: '16px' }}>

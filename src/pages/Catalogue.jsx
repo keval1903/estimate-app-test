@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
-import { isFuzzyMatch } from '../lib/searchUtils'
+import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 
 export default function Catalogue() {
   const navigate = useNavigate()
@@ -184,11 +184,11 @@ export default function Catalogue() {
     }
   }
 
-  const filteredItems = items.filter(item => {
+  const filteredItems = rankByMatch(items.filter(item => {
     if (!searchTerm.trim()) return true
     const val = item[searchBy] ? item[searchBy].toString() : ''
     return isFuzzyMatch(searchTerm.trim(), val)
-  })
+  }), searchTerm, item => item[searchBy])
 
   return (
     <div className="app-container">
@@ -304,7 +304,7 @@ export default function Catalogue() {
                               } else if (e.key === 'Enter') {
                                 if (activeDropdown === idx) {
                                   e.preventDefault() // prevent form submission
-                                  const filtered = inventoryList.filter(inv => !item.inventory_item || isFuzzyMatch(item.inventory_item, inv.item_name))
+                                  const filtered = rankByMatch(inventoryList.filter(inv => !item.inventory_item || isFuzzyMatch(item.inventory_item, inv.item_name)), item.inventory_item, inv => inv.item_name)
                                   if (filtered.length > 0) {
                                     handleItemChange(idx, 'inventory_item', filtered[0].item_name)
                                   }
@@ -321,8 +321,8 @@ export default function Catalogue() {
                               borderRadius: 4, zIndex: 10, maxHeight: 150, overflowY: 'auto',
                               boxShadow: '0 4px 6px -1px rgba(0,0,0,0.1)', marginTop: 4
                             }}>
-                              {inventoryList
-                                .filter(inv => !item.inventory_item || isFuzzyMatch(item.inventory_item, inv.item_name))
+                              {rankByMatch(inventoryList
+                                .filter(inv => !item.inventory_item || isFuzzyMatch(item.inventory_item, inv.item_name)), item.inventory_item, inv => inv.item_name)
                                 .map((inv, i) => (
                                   <div
                                     key={i}

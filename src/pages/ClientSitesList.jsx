@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
 
-import { isFuzzyMatch } from '../lib/searchUtils'
+import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 
 export default function ClientSitesList() {
   const navigate = useNavigate()
@@ -77,14 +77,14 @@ export default function ClientSitesList() {
     }
   }
 
-  const filtered = clients.filter(c => {
+  const filtered = rankByMatch(clients.filter(c => {
     const s = search.replace(/\s+/g, '')
     if (!s) {
       // Hide loose estimate names by default unless searched
       return c.isLedger || c.hasSite
     }
     return isFuzzyMatch(s, c.name)
-  })
+  }), search, c => c.name)
 
   async function handleQuickAddClient() {
     const name = window.prompt("Enter new client name:")

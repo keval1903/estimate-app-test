@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
 
 import { getMergedUnits } from '../constants/units.js'
-import { isFuzzyMatch } from '../lib/searchUtils'
+import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { normalizeSearchQuery } from '../lib/synonyms.js'
 import { useVoiceSearch } from '../hooks/useVoiceSearch.jsx'
 
@@ -104,7 +104,7 @@ export default function Products() {
   const searchTerms = s.split(/\s+/)
   const smartTerms = s.match(/[a-z]+|[0-9]+/g) || []
 
-  const filtered = products.filter(p => {
+  const filtered = rankByMatch(products.filter(p => {
     if (!showAllProducts && !p.is_available) return false;
     const pName = p.product_name.toLowerCase()
     const matchesAllTerms = searchTerms.every(term => pName.includes(term))
@@ -115,7 +115,7 @@ export default function Products() {
            matchesAllTerms ||
            matchesSmartTerms ||
            isFuzzyMatch(sNoSpace, pName)
-  })
+  }), s, p => p.product_name)
 
   function openAdd() {
     setForm({ ...EMPTY_FORM, [`in_${activePlatform}`]: true })

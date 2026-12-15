@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../hooks/useToast.jsx'
-import { isFuzzyMatch } from '../lib/searchUtils'
+import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 
 export default function StockReport() {
   const navigate = useNavigate()
@@ -196,7 +196,7 @@ export default function StockReport() {
   const searchTerms = s.split(/\s+/)
   const smartTerms = s.match(/[a-z]+|[0-9]+/g) || []
 
-  const filteredProducts = trackedProducts.filter(p => {
+  const filteredProducts = rankByMatch(trackedProducts.filter(p => {
     const pName = p.product_name.toLowerCase()
     const matchesAllTerms = searchTerms.every(term => pName.includes(term))
     const matchesSmartTerms = smartTerms.length > 0 && smartTerms.every(term => pName.includes(term))
@@ -204,9 +204,9 @@ export default function StockReport() {
     const matchesSearch = pName.includes(s) || matchesAllTerms || matchesSmartTerms || pName.replace(/\s+/g, '').includes(sNoSpace) || isFuzzyMatch(sNoSpace, pName)
     const matchesSelect = selectedProductId === 'ALL' || p.id === selectedProductId
     return matchesSearch && matchesSelect
-  })
+  }), s, p => p.product_name)
 
-  const filteredLowStockProducts = allLowStockProducts.filter(p => {
+  const filteredLowStockProducts = rankByMatch(allLowStockProducts.filter(p => {
     const pName = p.product_name.toLowerCase()
     const matchesAllTerms = searchTerms.every(term => pName.includes(term))
     const matchesSmartTerms = smartTerms.length > 0 && smartTerms.every(term => pName.includes(term))
@@ -214,7 +214,7 @@ export default function StockReport() {
     const matchesSearch = pName.includes(s) || matchesAllTerms || matchesSmartTerms || pName.replace(/\s+/g, '').includes(sNoSpace) || isFuzzyMatch(sNoSpace, pName)
     const matchesSelect = selectedProductId === 'ALL' || p.id === selectedProductId
     return matchesSearch && matchesSelect
-  })
+  }), s, p => p.product_name)
 
   const filteredHistory = dateFilteredHistory.filter(h => {
     const matchesProduct = selectedProductId === 'ALL' || h.product_id === selectedProductId

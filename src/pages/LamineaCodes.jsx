@@ -3,7 +3,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
 import { normalizeSearchQuery as normalizeText } from '../lib/synonyms'
-import { isFuzzyMatch as isSubsequence } from '../lib/searchUtils'
+import { isFuzzyMatch as isSubsequence, rankByMatch } from '../lib/searchUtils'
 import * as XLSX from 'xlsx'
 
 const normalizeAltCode = (val) => String(val || '').replace(/\s+/g, '').toUpperCase()
@@ -192,7 +192,7 @@ export default function LamineaCodes() {
     const rawWords = q.toLowerCase().split(/\s+/).filter(Boolean)
     const normWords = normQ.split(/\s+/).filter(Boolean)
 
-    return products.filter(p => {
+    return rankByMatch(products.filter(p => {
       const code = (p.product_code || '').toLowerCase()
       const rawName = (p.product_name || '').toLowerCase()
       const normName = normalizeText(p.product_name || '')
@@ -206,7 +206,7 @@ export default function LamineaCodes() {
           isSubsequence(nw, normName)
         )
       })
-    }).slice(0, 50)
+    }), q, p => [p.product_code, p.product_name, `${p.product_code || ''} ${p.product_name || ''}`]).slice(0, 50)
   }, [products, prodSearch])
 
   const filteredCodes = useMemo(() => {
@@ -216,7 +216,7 @@ export default function LamineaCodes() {
     const rawWords = q.toLowerCase().split(/\s+/).filter(Boolean)
     const normWords = normQ.split(/\s+/).filter(Boolean)
 
-    return codes.filter(c => {
+    const matched = codes.filter(c => {
       if (groupFilter !== 'ALL' && c.group_id !== groupFilter) return false
       if (statusFilter === 'ACTIVE' && !c.is_active) return false
       if (statusFilter === 'INACTIVE' && c.is_active) return false
@@ -244,6 +244,7 @@ export default function LamineaCodes() {
         )
       })
     })
+    return rankByMatch(matched, q, c => [c.alternative_code, c.products?.product_code, c.products?.product_name])
   }, [codes, search, groupFilter, statusFilter, groupMap])
 
   // Group stats & products mapped inside the selected group
@@ -312,11 +313,11 @@ export default function LamineaCodes() {
 
     const normCodeQ = normalizeAltCode(q)
     const lowerQ = q.toLowerCase()
-    return list.filter(row => {
+    return rankByMatch(list.filter(row => {
       if (row.product_code.toLowerCase().includes(lowerQ)) return true
       if (row.product_name.toLowerCase().includes(lowerQ)) return true
       return row.mappings.some(m => normalizeAltCode(m.alternative_code).includes(normCodeQ))
-    })
+    }), q, row => [row.product_code, row.product_name, ...row.mappings.map(m => m.alternative_code)])
   }, [codes, selectedGroupId, groupDetailSearch])
 
   // Open Single Code Add/Edit Modal

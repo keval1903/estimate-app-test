@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
 
-import { isFuzzyMatch } from '../lib/searchUtils'
+import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { extractImageUrls, deleteImagesFromStorage } from '../lib/imageCleanup'
 
 export default function SelectionSheetList() {
@@ -105,7 +105,7 @@ export default function SelectionSheetList() {
     }
   }
 
-  const filtered = sheets.filter(s => isFuzzyMatch(search.replace(/\s+/g, ''), s.client_name))
+  const filtered = rankByMatch(sheets.filter(s => isFuzzyMatch(search.replace(/\s+/g, ''), s.client_name)), search, s => s.client_name)
 
   const toggleSelect = (id, e) => {
     e.stopPropagation()

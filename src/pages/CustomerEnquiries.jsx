@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { rankByMatch } from '../lib/searchUtils';
 import { useAuth } from '../context/AuthContext';
 import { format } from 'date-fns';
 import { useEnquirySubscription } from '../hooks/useEnquirySubscription';
@@ -581,8 +582,8 @@ export default function CustomerEnquiries() {
                       style={{ width: '100%', padding: '6px' }}
                     >
                       <option value="">-- Select Client --</option>
-                      {lamineaClients
-                        .filter(c => c.name.toLowerCase().includes(clientSearch.toLowerCase()) || (c.mobile && c.mobile.includes(clientSearch)))
+                      {rankByMatch(lamineaClients
+                        .filter(c => c.name.toLowerCase().includes(clientSearch.toLowerCase()) || (c.mobile && c.mobile.includes(clientSearch))), clientSearch, c => [c.name, c.mobile])
                         .slice(0, 30)
                         .map(c => (
                         <option key={c.id} value={c.id}>{c.name} {c.mobile ? `(${c.mobile})` : ''}</option>

@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
-import { isFuzzyMatch } from '../lib/searchUtils'
+import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { useAuth } from '../context/AuthContext'
 
 export default function Clients() {
@@ -214,6 +214,7 @@ export default function Clients() {
         clientSuggestions.push({ name: n, type: 'UNLINKED' });
       }
     });
+    clientSuggestions = rankByMatch(clientSuggestions, searchStr, s => s.name);
   }
 
   return (
@@ -272,7 +273,7 @@ export default function Clients() {
             </div>
 
             {(() => {
-              const filteredClients = clients.filter(c => {
+              const filteredClients = rankByMatch(clients.filter(c => {
                 const s = search.trim().toLowerCase()
                 if (!s) return true;
                 const searchTerms = s.split(/\s+/);
@@ -289,7 +290,7 @@ export default function Clients() {
                   matchesSmartTerms ||
                   isFuzzyMatch(sNoSpace, c.name.toLowerCase()) ||
                   isFuzzyMatch(sNoSpace, (c.mobile || '').toLowerCase())
-              });
+              }), search, c => [c.name, c.mobile]);
 
               return (
                 <>

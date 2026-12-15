@@ -4,7 +4,7 @@ import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../hooks/useToast.jsx'
 import { getMergedUnits } from '../constants/units.js'
-import { isFuzzyMatch } from '../lib/searchUtils'
+import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { normalizeSearchQuery } from '../lib/synonyms.js'
 import { useVoiceSearch } from '../hooks/useVoiceSearch.jsx'
 import { useAuth } from '../context/AuthContext'
@@ -687,35 +687,7 @@ export default function CreateEstimate() {
         isFuzzyMatch(q.replace(/\s+/g, ''), pLabel)
     })
 
-    // Rank: exact > starts-with > whole phrase > whole-word terms > partial terms > fuzzy
-    const tokenize = s => s.split(/[^a-z0-9.]+/).filter(Boolean)
-    const queryTokens = tokenize(q)
-    const compactQ = q.replace(/\s+/g, '')
-    const scoreOf = p => {
-      const label = (p.display_label || p.product_name).toLowerCase()
-      const tokens = tokenize(label)
-      let score = 0
-      if (label === q || label.replace(/\s+/g, '') === compactQ) score += 10000
-      else if (label.startsWith(q)) score += 2000
-      const phraseAt = label.indexOf(q)
-      if (phraseAt !== -1) {
-        const after = label[phraseAt + q.length]
-        score += (after === undefined || !/[a-z0-9]/.test(after)) ? 1000 : 300
-      }
-      for (const t of queryTokens) {
-        if (tokens.includes(t)) score += 100
-        else if (tokens.some(tok => tok.startsWith(t))) score += 30
-        else if (label.includes(t)) score += 5
-      }
-      return score
-    }
-    const scored = results.map((p, i) => ({ p, i, s: scoreOf(p) }))
-    scored.sort((a, b) =>
-      b.s - a.s ||
-      (a.p.display_label || a.p.product_name).length - (b.p.display_label || b.p.product_name).length ||
-      a.i - b.i
-    )
-    setProductSuggestions(scored.map(x => x.p))
+    setProductSuggestions(rankByMatch(results, q, p => p.display_label || p.product_name))
     setSuggestionIdx(-1)
   }, [productSearch, searchOptions])
 
@@ -740,8 +712,8 @@ export default function CreateEstimate() {
         cName.replace(/\s+/g, '').includes(q) ||
         matchesAllTerms || matchesSmartTerms ||
         isFuzzyMatch(q, cName)
-    }).slice(0, 8)
-    setClientSuggestions(results)
+    })
+    setClientSuggestions(rankByMatch(results, qRaw, c => c.name).slice(0, 8))
     setClientSuggestionIdx(-1)
   }, [clientName, allClients])
 
@@ -764,8 +736,8 @@ export default function CreateEstimate() {
         sName.replace(/\s+/g, '').includes(q) ||
         matchesAllTerms || matchesSmartTerms ||
         isFuzzyMatch(q, sName)
-    }).slice(0, 8)
-    setSiteSuggestions(results)
+    })
+    setSiteSuggestions(rankByMatch(results, qRaw, s => s.site_name).slice(0, 8))
   }, [siteName, allSites])
 
   // ── Select a product from suggestions ──

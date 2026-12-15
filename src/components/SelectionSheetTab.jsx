@@ -8,7 +8,7 @@ import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
 import Underline from '@tiptap/extension-underline'
 import { usePlatform } from '../context/PlatformContext'
-import { isFuzzyMatch } from '../lib/searchUtils'
+import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 
 // Helper to compress image
 function compressImage(file, maxWidth = 1200) {
@@ -660,14 +660,14 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                               const qNoSpace = q.replace(/\s+/g, '')
                               const searchTerms = q.split(/\s+/)
                               
-                              const results = products.filter(p => {
+                              const results = rankByMatch(products.filter(p => {
                                 const pName = (p.display_label || p.product_name).toLowerCase()
                                 const matchesAllTerms = searchTerms.every(term => pName.includes(term))
                                 return pName.includes(q) ||
                                        pName.replace(/\s+/g, '').includes(qNoSpace) ||
                                        matchesAllTerms ||
                                        isFuzzyMatch(qNoSpace, pName)
-                              }).slice(0, 10)
+                              }), q, p => p.display_label || p.product_name).slice(0, 10)
                               
                               if (results.length === 0) return null
                               
