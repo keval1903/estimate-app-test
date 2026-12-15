@@ -686,7 +686,36 @@ export default function CreateEstimate() {
         matchesSmartTerms ||
         isFuzzyMatch(q.replace(/\s+/g, ''), pLabel)
     })
-    setProductSuggestions(results)
+
+    // Rank: exact > starts-with > whole phrase > whole-word terms > partial terms > fuzzy
+    const tokenize = s => s.split(/[^a-z0-9.]+/).filter(Boolean)
+    const queryTokens = tokenize(q)
+    const compactQ = q.replace(/\s+/g, '')
+    const scoreOf = p => {
+      const label = (p.display_label || p.product_name).toLowerCase()
+      const tokens = tokenize(label)
+      let score = 0
+      if (label === q || label.replace(/\s+/g, '') === compactQ) score += 10000
+      else if (label.startsWith(q)) score += 2000
+      const phraseAt = label.indexOf(q)
+      if (phraseAt !== -1) {
+        const after = label[phraseAt + q.length]
+        score += (after === undefined || !/[a-z0-9]/.test(after)) ? 1000 : 300
+      }
+      for (const t of queryTokens) {
+        if (tokens.includes(t)) score += 100
+        else if (tokens.some(tok => tok.startsWith(t))) score += 30
+        else if (label.includes(t)) score += 5
+      }
+      return score
+    }
+    const scored = results.map((p, i) => ({ p, i, s: scoreOf(p) }))
+    scored.sort((a, b) =>
+      b.s - a.s ||
+      (a.p.display_label || a.p.product_name).length - (b.p.display_label || b.p.product_name).length ||
+      a.i - b.i
+    )
+    setProductSuggestions(scored.map(x => x.p))
     setSuggestionIdx(-1)
   }, [productSearch, searchOptions])
 
