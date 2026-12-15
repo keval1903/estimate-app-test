@@ -650,9 +650,10 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                         />
                         {activeSheetCodeDropdown === i && row.sheetCode.trim() && (
                           <div style={{ 
-                            position: 'absolute', top: '100%', left: 0, right: 0, 
+                            position: 'absolute', top: '100%', left: 0,
+                            minWidth: '100%', width: 'max-content', maxWidth: 'min(420px, 90vw)',
                             background: 'white', border: '1px solid #cbd5e1',
-                            borderRadius: 4, zIndex: 50, maxHeight: 150, overflowY: 'auto',
+                            borderRadius: 4, zIndex: 50, maxHeight: 260, overflowY: 'auto',
                             boxShadow: '0 4px 6px -1px rgba(0,0,0,0.1)', marginTop: 4
                           }}>
                             {(() => {
@@ -677,7 +678,7 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                                   style={{ 
                                     padding: '0.5rem 0.75rem', cursor: 'pointer', borderBottom: '1px solid #f1f5f9', fontSize: '0.85rem',
                                     background: highlightedSheetCodeIndex === optIdx ? '#f8fafc' : 'transparent',
-                                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'
+                                    whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.3
                                   }}
                                   onMouseDown={(e) => {
                                     e.preventDefault();
