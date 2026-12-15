@@ -29,6 +29,7 @@ export default function EstimateView() {
   const [estimate, setEstimate] = useState(null)
   const [items, setItems] = useState([])
   const [clientBalance, setClientBalance] = useState(0)
+  const [statementEnabled, setStatementEnabled] = useState(false)
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState('')
   const [paperSize, setPaperSize] = useState('a5')
@@ -110,6 +111,16 @@ export default function EstimateView() {
     text += `\nGrand Total: ₹${Number(estimate?.grand_total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
     return text
   }
+
+  // Is the ledger sheet (Statement) turned on for this bill's client? (staff need it ON; admins always see it)
+  useEffect(() => {
+    const cid = estimate?.client_id
+    if (!cid) { setStatementEnabled(false); return }
+    let cancelled = false
+    supabase.from('clients').select('ledger_sheet_enabled').eq('id', cid).eq('platform', activePlatform).maybeSingle()
+      .then(({ data }) => { if (!cancelled) setStatementEnabled(!!data?.ledger_sheet_enabled) })
+    return () => { cancelled = true }
+  }, [estimate?.client_id, activePlatform])
 
   async function generateCanvas(el, scale = 2, targetWidth = '680px', addPadding = false) {
     const { default: html2canvas } = await import('html2canvas')
@@ -578,6 +589,10 @@ export default function EstimateView() {
             onClick={handleRevertToQuotation} disabled={converting}>
             {converting ? 'Reverting...' : '⚡ Revert to Quotation'}
           </button>
+        )}
+        {estimate.client_id && (role === 'ADMIN' || (role === 'STAFF' && statementEnabled)) && (
+          <button className="btn btn-secondary btn-sm"
+            onClick={() => navigate(`/${activePlatform}/clients/${estimate.client_id}/statement`)}>📄 Statement</button>
         )}
         <button className="btn btn-secondary btn-sm"
           onClick={() => navigate(`/${activePlatform}/estimate/edit/${id}`)}>✏️ Edit</button>
