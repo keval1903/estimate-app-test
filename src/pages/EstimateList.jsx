@@ -160,18 +160,7 @@ export default function EstimateList() {
       const prodMap = {}
       for (const p of (allProducts || [])) prodMap[p.id] = p
 
-      for (const it of items) {
-        if (it.product_id && prodMap[it.product_id] && prodMap[it.product_id].has_stock) {
-          const p = prodMap[it.product_id]
-          const reqQty = (it.calculation_type_snapshot === 'SQFT' || it.calculation_type_snapshot === 'INCH' || it.calculation_type_snapshot === 'FEET') ? (parseFloat(it.nos) || 0) : (parseFloat(it.quantity) || 0)
-          const avail = Number(p.stock || 0)
-          if (reqQty > avail) {
-            showToast(`Cannot convert! Insufficient stock for ${p.product_name}. Required: ${reqQty} ${p.unit}, Available: ${avail} ${p.unit}.`, 'error')
-            setConvertingId(null)
-            return
-          }
-        }
-      }
+      // No stock sufficiency check: stock is allowed to go negative
 
       for (const it of items) {
         if (it.product_id && prodMap[it.product_id] && prodMap[it.product_id].has_stock) {
