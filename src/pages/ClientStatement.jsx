@@ -464,7 +464,7 @@ export default function ClientStatement() {
   })
 
   const handleWhatsApp = () => {
-    const text = `Statement of account – ${client?.name || ''}\nClosing balance: ₹${money(closing)}`
+    const text = `${client?.name || ''}\nTotal: ₹${money(closing)}`
     let phone = client?.mobile ? String(client.mobile).replace(/\D/g, '') : ''
     if (phone.length === 10) phone = '91' + phone
     const waUrl = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`
