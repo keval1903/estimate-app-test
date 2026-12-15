@@ -6,19 +6,8 @@ import { supabase } from './supabase'
 
 // Ask for the delivery person's name. Returns the name (uppercase), '' for none,
 // or null if the user pressed Cancel (treat as "skip", not as cancelling the conversion).
-export async function askDeliveryName(platform, clientId) {
-  let recent = []
-  if (clientId) {
-    try {
-      const { data } = await supabase.from('estimates').select('received_by')
-        .eq('platform', platform).eq('client_id', clientId).not('received_by', 'is', null).limit(500)
-      const counts = new Map()
-      for (const r of data || []) counts.set(r.received_by, (counts.get(r.received_by) || 0) + 1)
-      recent = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n).slice(0, 5)
-    } catch { recent = [] }
-  }
-  const hint = recent.length ? `\nEarlier names: ${recent.join(', ')}` : ''
-  const answer = window.prompt(`Delivered To (person taking delivery) – optional.\nShown only on the ledger sheet.${hint}`, '')
+export async function askDeliveryName() {
+  const answer = window.prompt('Delivered To (person taking delivery) – optional.\nShown only on the ledger sheet.', '')
   if (answer === null) return null
   return answer.trim().toUpperCase()
 }
