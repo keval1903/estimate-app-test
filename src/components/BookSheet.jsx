@@ -43,8 +43,8 @@ function lineLabel(l) {
  */
 export default function BookSheet({ client, sheet, locked, receivedBy = {}, nameSuggestions = [], onOpenBill, onSaveReceivedBy, onEditPayment }) {
   const [editingName, setEditingName] = useState(null)
-  const cell = { border: '1px solid #000', padding: '3px 6px', fontSize: 13, verticalAlign: 'top' }
-  const num = { ...cell, textAlign: 'right', whiteSpace: 'nowrap' }
+  const cell = { border: '1px solid #000', padding: '3px 5px', fontSize: 13, verticalAlign: 'top', overflowWrap: 'anywhere' }
+  const num = { ...cell, textAlign: 'right', whiteSpace: 'nowrap', overflowWrap: 'normal' }
   const totalRow = { background: '#f8fafc', fontWeight: 700 }
   const code = client.party_code || ''
   const dated = sheet.lines.filter(l => l.date)
@@ -145,15 +145,15 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
           )}
         </div>
       </div>
-      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 560 }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
         <thead>
           <tr style={{ background: '#f1f5f9' }}>
-            <th style={{ ...cell, width: 34 }}>Sr.</th>
-            <th style={{ ...cell, width: 92, textAlign: 'left' }}>Date</th>
+            <th style={{ ...cell, width: 28 }}>Sr.</th>
+            <th style={{ ...cell, width: 64, textAlign: 'left' }}>Date</th>
             <th style={{ ...cell, textAlign: 'left' }}>Particulars</th>
-            <th style={{ ...cell, width: 80, textAlign: 'right' }}>Qty</th>
-            <th style={{ ...cell, width: 70, textAlign: 'right' }}>Rate</th>
-            <th style={{ ...cell, width: 100, textAlign: 'right' }}>Amount</th>
+            <th style={{ ...num, width: 1 }}>Qty</th>
+            <th style={{ ...num, width: 1 }}>Rate</th>
+            <th style={{ ...num, width: 1 }}>Amount</th>
           </tr>
         </thead>
         <tbody>
