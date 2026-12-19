@@ -694,7 +694,7 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                                   }}
                                   onMouseDown={(e) => {
                                     e.preventDefault();
-                                    const codeToSet = p.search_code || p.product_code || p.product_name;
+                                    const codeToSet = p.search_code || p.product_name || p.product_code;
                                     // Remember exactly which product / alternative code was picked,
                                     // so Convert to Quotation links the right product.
                                     handleRowPatch(i, { sheetCode: codeToSet, productId: p.id, mappingId: p.mapping_id || null });
