@@ -644,9 +644,12 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                   <td style={{ padding: '0.5rem', borderRight: '1px solid #e2e8f0', position: 'relative' }}>
                     {isEditing ? (
                       <div style={{ position: 'relative' }}>
-                        <input 
-                          type="text" 
+                        <textarea
+                          rows={1}
                           value={row.sheetCode} 
+                          // Grows to show long product names in full (wraps instead of cutting off).
+                          ref={el => { if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px' } }}
+                          onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }}
                           onChange={e => {
                             // Typed by hand: no longer linked to a picked product.
                             handleRowPatch(i, { sheetCode: e.target.value, productId: null, mappingId: null });
@@ -657,7 +660,7 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                             if (row.sheetCode.trim()) setActiveSheetCodeDropdown(i);
                           }}
                           onBlur={() => setTimeout(() => setActiveSheetCodeDropdown(null), 200)}
-                          style={{ width: '100%', padding: '0.4rem', border: '1px solid #cbd5e1', borderRadius: '4px', boxSizing: 'border-box' }}
+                          style={{ width: '100%', padding: '0.4rem', border: '1px solid #cbd5e1', borderRadius: '4px', boxSizing: 'border-box', resize: 'none', overflow: 'hidden', font: 'inherit', lineHeight: 1.3, display: 'block' }}
                           placeholder="Sheet Code"
                         />
                         {activeSheetCodeDropdown === i && row.sheetCode.trim() && (
