@@ -119,6 +119,11 @@ export function balanceAtCursor(rows, cursor, itemsById = {}, receivedBy = {}) {
   return bal
 }
 
+/** The starting point of a book that covers the whole history (sheet 1 = first entry). */
+export function historyStartAnchor(firstSheetNo = 1) {
+  return { sheetNo: firstSheetNo - 1, closingBalance: 0, endCursor: { rowKey: '', part: 0, done: true } }
+}
+
 /** The starting point of a new book: old balance = ledger balance before startDate. */
 export function startAnchor(rows, startDate, firstSheetNo = 1) {
   const endCursor = { rowKey: `${normalizeDateString(startDate)}|`, part: 0, done: true }

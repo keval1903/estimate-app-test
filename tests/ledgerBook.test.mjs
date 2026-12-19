@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildStatement } from '../src/lib/statementCalc.js'
-import { computeBook, startAnchor, sheetLabel, rowLines, LINES_PER_SHEET } from '../src/lib/ledgerBook.js'
+import { computeBook, startAnchor, historyStartAnchor, sheetLabel, rowLines, LINES_PER_SHEET } from '../src/lib/ledgerBook.js'
 
 const N = LINES_PER_SHEET
 const round2 = n => Math.round((n + Number.EPSILON) * 100) / 100
@@ -284,4 +284,14 @@ test('random accounts: invariants, chain, ledger parity, and locking sheet by sh
 
 test('rowLines: quotes give no lines', () => {
   assert.deepEqual(rowLines({ kind: 'QUOTE', ref: 'q', date: '2026-01-01' }), [])
+})
+
+test('whole history: rows without a date are still included', () => {
+  const b = bill('2026-01-01', 1, [100])
+  const d = setup([b], [{ id: 'p0', payment_date: null, amount: 30, payment_mode: 'Cash' }], {}, { opening_balance: 500, created_at: '2025-01-01' })
+  const sheets = computeBook({ ...d, anchor: historyStartAnchor(1) })
+  assert.equal(sheets[0].openingBalance, 0)
+  assert.equal(sheets[0].lines[0].type, 'PAYMENT')
+  assert.equal(sheets[sheets.length - 1].closingBalance, d.closing)
+  assert.equal(d.closing, 570)
 })

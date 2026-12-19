@@ -9,6 +9,7 @@
 //   - clients.ledger_sheet_enabled (admin only)
 //   - clients.party_code           (admin only, set once then locked by the database)
 //   - payments (Add / Edit Payment, same fields as ClientLedger's payment form)
+//   - clients.ledger_book_enabled  (admin only) book mode: fixed numbered sheets (ledgerBook.js)
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -18,6 +19,8 @@ import { useToast } from '../hooks/useToast.jsx'
 import { supabase } from '../lib/supabase'
 import { formatBillNumber } from '../lib/formatters'
 import { buildStatement } from '../lib/statementCalc'
+import { computeBook, historyStartAnchor, sheetLabel } from '../lib/ledgerBook'
+import BookSheet from '../components/BookSheet.jsx'
 
 const PAGE_LINES = 25
 const PIECE_TYPES = ['SQFT', 'INCH', 'FEET']
@@ -196,11 +199,11 @@ export default function ClientStatement() {
     const next = { ...itemsRef.current }
     for (let i = 0; i < missing.length; i += 100) {
       const chunk = missing.slice(i, i + 100)
-      const { data, error: iErr } = await supabase.from('estimate_items')
-        .select(ITEM_COLUMNS).in('estimate_id', chunk).order('serial_number')
-      if (iErr) throw iErr
+      const data = await fetchAll(() => supabase.from('estimate_items')
+        .select(ITEM_COLUMNS).in('estimate_id', chunk)
+        .order('estimate_id').order('serial_number').order('id'))
       for (const mid of chunk) next[mid] = []
-      for (const it of data || []) next[it.estimate_id].push(it)
+      for (const it of data) next[it.estimate_id].push(it)
     }
     itemsRef.current = next
     setItemsById(next)
@@ -244,6 +247,48 @@ export default function ClientStatement() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statement, pageEnd, rows, showAll, allowed])
 
+  // ── Book mode: fixed numbered sheets from the very first entry ──
+  const bookMode = client?.ledger_book_enabled === true
+  const [bookIdx, setBookIdx] = useState(null)      // index into sheets; null = current (last) sheet
+  const [bookLoading, setBookLoading] = useState(false)
+  const [bookItemsReady, setBookItemsReady] = useState(false)
+
+  const fullRows = useMemo(() => {
+    if (!bookMode || !client) return []
+    return buildStatement({ client, estimates, payments }).rows
+  }, [bookMode, client, estimates, payments])
+
+  useEffect(() => { setBookIdx(null) }, [client?.id, bookMode])
+
+  useEffect(() => {
+    if (!bookMode || !allowed) return
+    let cancelled = false
+    async function loadBookItems() {
+      const ids = fullRows.filter(isExpandableBill).map(r => r.ref)
+      if (ids.some(mid => !(mid in itemsRef.current))) setBookLoading(true)
+      try {
+        await ensureItems(ids)
+        if (!cancelled) setBookItemsReady(true)
+      } catch (e) {
+        console.error('Book items error:', e)
+        if (!cancelled) setError('Could not load bill items: ' + (e.message || e))
+      } finally {
+        if (!cancelled) setBookLoading(false)
+      }
+    }
+    loadBookItems()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookMode, allowed, fullRows])
+
+  const sheets = useMemo(() => {
+    if (!bookMode || !bookItemsReady) return []
+    return computeBook({ rows: fullRows, itemsById, receivedBy, anchor: historyStartAnchor(1) })
+  }, [bookMode, bookItemsReady, fullRows, itemsById, receivedBy])
+
+  const sheetIdx = sheets.length ? Math.min(bookIdx ?? sheets.length - 1, sheets.length - 1) : -1
+  const bookSheet = sheetIdx >= 0 ? sheets[sheetIdx] : null
+
   // ── Writes ──
   async function saveReceivedBy(estimateId, rawName) {
     const name = String(rawName || '').trim().toUpperCase() || null
@@ -265,6 +310,20 @@ export default function ClientStatement() {
     if (uErr) { showToast('Could not change setting: ' + uErr.message, 'error', 4000); return }
     setClient(c => ({ ...c, ledger_sheet_enabled: next }))
     showToast(next ? 'Statement turned ON for this client' : 'Statement turned OFF for this client')
+  }
+
+  async function toggleBookMode() {
+    if (!isAdmin || !client) return
+    const next = !client.ledger_book_enabled
+    if (next && !client.party_code) { showToast('Save the party code first (sheet numbers use it, e.g. KT-01)', 'error', 4000); return }
+    if (next && !window.confirm(`Show ${client.name}'s statement as fixed book sheets (${sheetLabel(client.party_code, 1)}, ${sheetLabel(client.party_code, 2)} …) starting from the very first entry?`)) return
+    setSavingSetting(true)
+    const { error: uErr } = await supabase.from('clients')
+      .update({ ledger_book_enabled: next }).eq('id', client.id).eq('platform', activePlatform)
+    setSavingSetting(false)
+    if (uErr) { showToast('Could not change setting: ' + uErr.message, 'error', 4000); return }
+    setClient(c => ({ ...c, ledger_book_enabled: next }))
+    showToast(next ? 'Book sheets turned ON for this client' : 'Book sheets turned OFF for this client')
   }
 
   // Which other party (same platform) already uses this code, if any.
@@ -380,6 +439,7 @@ export default function ClientStatement() {
   // ── Export (sheet only: no summary boxes, filters, buttons or edit controls) ──
   function fileBase() {
     const who = (client?.party_code || client?.name || 'Client').replace(/[^A-Za-z0-9]+/g, '_')
+    if (bookMode && bookSheet) return `Statement-${sheetLabel(client?.party_code, bookSheet.sheetNo).replace(/[^A-Za-z0-9-]+/g, '_')}${client?.party_code ? '' : '-' + who}`
     const d = new Date()
     return `Statement-${who}-${String(d.getDate()).padStart(2, '0')}${String(d.getMonth() + 1).padStart(2, '0')}${d.getFullYear()}`
   }
@@ -515,11 +575,20 @@ export default function ClientStatement() {
   }
 
   const pageRows = page ? rows.slice(page.start, page.end) : []
-  const oldBalance = pageRows.length ? oldBalanceBefore(pageRows[0]) : (statement?.broughtForward ?? 0)
-  const closing = pageRows.length ? pageRows[pageRows.length - 1].balance : oldBalance
-  const billed = pageRows.reduce((s, r) => s + Number(r.debit || 0), 0)
-  const received = pageRows.reduce((s, r) => s + Number(r.credit || 0), 0)
-  const adjustments = pageRows.reduce((s, r) => s + (r.isAdjustment ? Number(r.credit || 0) - Number(r.debit || 0) : 0), 0)
+  let oldBalance = pageRows.length ? oldBalanceBefore(pageRows[0]) : (statement?.broughtForward ?? 0)
+  let closing = pageRows.length ? pageRows[pageRows.length - 1].balance : oldBalance
+  let billed = pageRows.reduce((s, r) => s + Number(r.debit || 0), 0)
+  let received = pageRows.reduce((s, r) => s + Number(r.credit || 0), 0)
+  let adjustments = pageRows.reduce((s, r) => s + (r.isAdjustment ? Number(r.credit || 0) - Number(r.debit || 0) : 0), 0)
+  if (bookMode) {
+    const amountLines = (bookSheet?.lines || []).filter(l => l.type !== 'TOTAL' && l.type !== 'NAME')
+    oldBalance = bookSheet?.openingBalance ?? 0
+    closing = bookSheet?.closingBalance ?? 0
+    billed = amountLines.reduce((s, l) => s + (l.amount > 0 ? l.amount : 0), 0)
+    received = amountLines.reduce((s, l) => s + (l.amount < 0 ? -l.amount : 0), 0)
+    adjustments = 0
+  }
+  const sheetReady = bookMode ? !!bookSheet && !bookLoading : !!page && !pageLoading
 
   const canOlder = !showAll && page && page.start > 0
   const canNewer = !showAll && newerStack.length > 0
@@ -557,6 +626,14 @@ export default function ClientStatement() {
                 onChange={toggleEnabled} style={{ width: 18, height: 18 }} />
               Statement ON for this client (staff can open it)
             </label>
+            {'ledger_book_enabled' in client && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13, cursor: 'pointer' }}
+                title={client.party_code ? '' : 'Save the party code first'}>
+                <input type="checkbox" checked={!!client.ledger_book_enabled} disabled={savingSetting}
+                  onChange={toggleBookMode} style={{ width: 18, height: 18 }} />
+                Book sheets (fixed pages {sheetLabel(client.party_code || 'XX', 1)}, {sheetLabel(client.party_code || 'XX', 2)} …)
+              </label>
+            )}
             <div style={{ flex: 1 }} />
             {!('party_code' in client) ? (
               <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Run 22_ledger_sheet.sql to enable party codes and settings.</span>
@@ -586,6 +663,17 @@ export default function ClientStatement() {
           <SummaryBox label="Closing balance" value={closing} strong />
         </div>
 
+        {bookMode ? (
+          <div className="card" style={{ padding: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
+            <strong style={{ fontSize: 14 }}>{bookSheet ? `Sheet No. ${sheetLabel(client.party_code, bookSheet.sheetNo)}` : ''}</strong>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{sheets.length ? `${sheetIdx + 1} of ${sheets.length}` : ''}</span>
+            <div style={{ flex: 1 }} />
+            <button className="btn btn-sm" disabled={sheetIdx <= 0 || bookLoading} onClick={() => setBookIdx(sheetIdx - 1)}>◀ Older</button>
+            <button className="btn btn-sm" disabled={sheetIdx < 0 || sheetIdx >= sheets.length - 1 || bookLoading}
+              onClick={() => setBookIdx(sheetIdx + 1 >= sheets.length - 1 ? null : sheetIdx + 1)}>Newer ▶</button>
+            {sheetIdx >= 0 && sheetIdx < sheets.length - 1 && <button className="btn btn-ghost btn-sm" onClick={() => setBookIdx(null)}>Latest</button>}
+          </div>
+        ) : (
         <div className="card" style={{ padding: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 12 }}>
           <label style={{ fontSize: 12, fontWeight: 600 }}>
             From<br />
@@ -608,18 +696,36 @@ export default function ClientStatement() {
           <button className="btn btn-sm" disabled={!canNewer || pageLoading} onClick={goNewer}>Newer ▶</button>
           {canNewer && <button className="btn btn-ghost btn-sm" onClick={goLatest}>Latest</button>}
         </div>
+        )}
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-          <button className="btn btn-sm" disabled={!!exporting || pageLoading || !page} onClick={handlePDF}>{exporting === 'pdf' ? '...' : '📄 PDF'}</button>
-          <button className="btn btn-sm" disabled={!!exporting || pageLoading || !page} onClick={handleImage}>{exporting === 'img' ? '...' : '🖼️ Image'}</button>
-          <button className="btn btn-whatsapp btn-sm" disabled={!!exporting || pageLoading || !page} onClick={handleWhatsApp}>{exporting === 'whatsapp' ? '...' : '💬 WhatsApp'}</button>
+          <button className="btn btn-sm" disabled={!!exporting || !sheetReady} onClick={handlePDF}>{exporting === 'pdf' ? '...' : '📄 PDF'}</button>
+          <button className="btn btn-sm" disabled={!!exporting || !sheetReady} onClick={handleImage}>{exporting === 'img' ? '...' : '🖼️ Image'}</button>
+          <button className="btn btn-whatsapp btn-sm" disabled={!!exporting || !sheetReady} onClick={handleWhatsApp}>{exporting === 'whatsapp' ? '...' : '💬 WhatsApp'}</button>
           <button className="btn btn-sm btn-primary" style={{ margin: 0 }} onClick={openAddPayment}>+ Add Payment</button>
           <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>Shares the sheet below exactly as shown.</span>
         </div>
 
         {error && <div style={{ color: 'var(--danger-color)', marginBottom: 8 }}>{error}</div>}
 
-        {!page || pageLoading ? (
+        {bookMode ? (
+          !sheetReady ? (
+            <div style={{ textAlign: 'center', padding: 20 }}>Loading...</div>
+          ) : (
+            <div ref={sheetRef}>
+              <BookSheet
+                client={client}
+                sheet={bookSheet}
+                locked={false}
+                receivedBy={receivedBy}
+                nameSuggestions={nameSuggestions}
+                onOpenBill={ref => navigate(`/${activePlatform}/estimate/view/${ref}`)}
+                onSaveReceivedBy={hasReceivedBy ? saveReceivedBy : null}
+                onEditPayment={openEditPayment}
+              />
+            </div>
+          )
+        ) : !page || pageLoading ? (
           <div style={{ textAlign: 'center', padding: 20 }}>Loading...</div>
         ) : (
           <div ref={sheetRef}>
