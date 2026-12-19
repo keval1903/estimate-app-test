@@ -9,7 +9,8 @@
 //   - clients.ledger_sheet_enabled (admin only)
 //   - clients.party_code           (admin only, set once then locked by the database)
 //   - payments (Add / Edit Payment, same fields as ClientLedger's payment form)
-//   - clients.ledger_book_enabled  (admin only) book mode: fixed numbered sheets (ledgerBook.js)
+// The statement is always shown as book sheets: fixed numbered pages (src/lib/ledgerBook.js),
+// or, with a date filter, every entry of those dates on one sheet.
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -22,7 +23,6 @@ import { buildStatement } from '../lib/statementCalc'
 import { computeBook, historyStartAnchor, sheetLabel, rowNeedsItems } from '../lib/ledgerBook'
 import BookSheet from '../components/BookSheet.jsx'
 
-const PAGE_LINES = 25
 const PIECE_TYPES = ['SQFT', 'INCH', 'FEET']
 const EST_COLUMNS = 'id, bill_number, bill_date, type, grand_total, is_archived, created_at, site_name'
 const ITEM_COLUMNS = 'id, estimate_id, serial_number, product_name_snapshot, alternative_code_snapshot, nos, quantity, unit_snapshot, rate, amount, calculation_type_snapshot, length_snapshot, width_snapshot, remark'
@@ -65,13 +65,6 @@ function suggestPartyCode(name) {
 
 const isExpandableBill = r => r.kind === 'BILL' && !r.isDeleted
 
-// How many printed lines a statement row takes (delivery name + its lines + the "Total" line).
-function linesFor(row, itemsById, receivedBy) {
-  const nameLine = row.kind === 'BILL' && receivedBy[row.ref] ? 1 : 0
-  if (isExpandableBill(row)) return nameLine + Math.max(1, itemsById[row.ref]?.length || 0) + 1
-  return nameLine + 2
-}
-
 const todayLocal = () => {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -95,12 +88,9 @@ export default function ClientStatement() {
 
   const [fromDate, setFromDate] = useState('')
   const [toDate, setToDate] = useState('')
-  const [showAll, setShowAll] = useState(false)
 
   const [itemsById, setItemsById] = useState({})
   const itemsRef = useRef({})
-  const [pageEnd, setPageEnd] = useState(null)       // exclusive index into rows; null = latest
-  const [newerStack, setNewerStack] = useState([])   // previous pageEnd values for "Newer"
   const [page, setPage] = useState(null)             // { start, end }
   const [pageLoading, setPageLoading] = useState(false)
 
@@ -169,8 +159,8 @@ export default function ClientStatement() {
 
   const allowed = isAdmin || (isStaff && client?.ledger_sheet_enabled === true)
   const dateFiltered = !!(fromDate || toDate)
-  // Book mode with a date filter: every entry of those dates on one sheet.
-  const wholePeriod = showAll || (client?.ledger_book_enabled === true && dateFiltered)
+  // With a date filter: every entry of those dates on one sheet.
+  const wholePeriod = dateFiltered
 
   const statement = useMemo(() => {
     if (!client) return null
@@ -192,10 +182,6 @@ export default function ClientStatement() {
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n)
   }, [estimates])
 
-  // Reset paging when the period or filter changes (not when a delivery name is edited).
-  const periodKey = `${client?.id}|${fromDate}|${toDate}|${wholePeriod}|${rows.length}`
-  useEffect(() => { setPageEnd(null); setNewerStack([]) }, [periodKey])
-
   async function ensureItems(ids) {
     const missing = ids.filter(mid => !(mid in itemsRef.current))
     if (!missing.length) return
@@ -212,17 +198,14 @@ export default function ClientStatement() {
     setItemsById(next)
   }
 
-  // ── Work out which whole rows fit on the current page (~25 lines), loading items as needed ──
+  // ── Date filter: every entry of the chosen dates on one sheet (loads their items) ──
   useEffect(() => {
-    if (!statement || !allowed) return
+    if (!statement || !allowed || !wholePeriod) return
     let cancelled = false
     async function computePage() {
-      const end = wholePeriod ? rows.length : (pageEnd ?? rows.length)
+      const end = rows.length
       if (end <= 0) { setPage({ start: 0, end: 0 }); return }
-
-      // A row needs at least 2 lines, so at most PAGE_LINES/2 + 1 rows can be on a page.
-      const windowStart = wholePeriod ? 0 : Math.max(0, end - (Math.ceil(PAGE_LINES / 2) + 1))
-      const ids = rows.slice(windowStart, end).filter(isExpandableBill).map(r => r.ref)
+      const ids = rows.filter(isExpandableBill).map(r => r.ref)
 
       setPageLoading(true)
       try {
@@ -235,23 +218,15 @@ export default function ClientStatement() {
       }
       if (cancelled) return
 
-      if (wholePeriod) { setPage({ start: 0, end }); return }
-      let lines = 0
-      let start = end
-      while (start > 0 && lines < PAGE_LINES) {
-        start -= 1
-        lines += linesFor(rows[start], itemsRef.current, receivedBy)
-      }
-      setPage({ start, end })
+      setPage({ start: 0, end })
     }
     computePage()
     return () => { cancelled = true }
-    // receivedBy deliberately left out: editing a name must not reshuffle the page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statement, pageEnd, rows, wholePeriod, allowed])
+  }, [statement, rows, wholePeriod, allowed])
 
   // ── Book mode: fixed numbered sheets from the very first entry ──
-  const bookMode = client?.ledger_book_enabled === true
+  const bookMode = !!client   // book sheets are always on
   const [bookIdx, setBookIdx] = useState(null)      // index into sheets; null = current (last) sheet
   const [bookLoading, setBookLoading] = useState(false)
   const [bookItemsReady, setBookItemsReady] = useState(false)
@@ -313,20 +288,6 @@ export default function ClientStatement() {
     if (uErr) { showToast('Could not change setting: ' + uErr.message, 'error', 4000); return }
     setClient(c => ({ ...c, ledger_sheet_enabled: next }))
     showToast(next ? 'Statement turned ON for this client' : 'Statement turned OFF for this client')
-  }
-
-  async function toggleBookMode() {
-    if (!isAdmin || !client) return
-    const next = !client.ledger_book_enabled
-    if (next && !client.party_code) { showToast('Save the party code first (sheet numbers use it, e.g. KT-01)', 'error', 4000); return }
-    if (next && !window.confirm(`Show ${client.name}'s statement as fixed book sheets (${sheetLabel(client.party_code, 1)}, ${sheetLabel(client.party_code, 2)} …) starting from the very first entry?`)) return
-    setSavingSetting(true)
-    const { error: uErr } = await supabase.from('clients')
-      .update({ ledger_book_enabled: next }).eq('id', client.id).eq('platform', activePlatform)
-    setSavingSetting(false)
-    if (uErr) { showToast('Could not change setting: ' + uErr.message, 'error', 4000); return }
-    setClient(c => ({ ...c, ledger_book_enabled: next }))
-    showToast(next ? 'Book sheets turned ON for this client' : 'Book sheets turned OFF for this client')
   }
 
   // Which other party (same platform) already uses this code, if any.
@@ -594,21 +555,6 @@ export default function ClientStatement() {
 
   const sheetReady = bookView ? !!bookSheet && !bookLoading : !!page && !pageLoading
 
-  const canOlder = !wholePeriod && page && page.start > 0
-  const canNewer = !wholePeriod && newerStack.length > 0
-
-  function goOlder() {
-    if (!canOlder) return
-    setNewerStack(s => [...s, pageEnd])
-    setPageEnd(page.start)
-  }
-  function goNewer() {
-    if (!canNewer) return
-    const prev = newerStack[newerStack.length - 1]
-    setNewerStack(s => s.slice(0, -1))
-    setPageEnd(prev)
-  }
-  function goLatest() { setNewerStack([]); setPageEnd(null) }
 
   let body
   if (loading || !role) {
@@ -630,14 +576,6 @@ export default function ClientStatement() {
                 onChange={toggleEnabled} style={{ width: 18, height: 18 }} />
               Statement ON for this client (staff can open it)
             </label>
-            {'ledger_book_enabled' in client && (
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13, cursor: 'pointer' }}
-                title={client.party_code ? '' : 'Save the party code first'}>
-                <input type="checkbox" checked={!!client.ledger_book_enabled} disabled={savingSetting}
-                  onChange={toggleBookMode} style={{ width: 18, height: 18 }} />
-                Book sheets (fixed pages {sheetLabel(client.party_code || 'XX', 1)}, {sheetLabel(client.party_code || 'XX', 2)} …)
-              </label>
-            )}
             <div style={{ flex: 1 }} />
             {!('party_code' in client) ? (
               <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Run 22_ledger_sheet.sql to enable party codes and settings.</span>
@@ -670,7 +608,6 @@ export default function ClientStatement() {
           <SummaryBox label="Closing balance" value={closing} strong />
         </div>
 
-        {bookMode ? (
           <div className="card" style={{ padding: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 12 }}>
             <label style={{ fontSize: 12, fontWeight: 600 }}>
               From<br />
@@ -693,30 +630,6 @@ export default function ClientStatement() {
             {sheetIdx >= 0 && sheetIdx < sheets.length - 1 && <button className="btn btn-ghost btn-sm" onClick={() => setBookIdx(null)}>Latest</button>}
             </>)}
           </div>
-        ) : (
-        <div className="card" style={{ padding: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 12 }}>
-          <label style={{ fontSize: 12, fontWeight: 600 }}>
-            From<br />
-            <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} />
-          </label>
-          <label style={{ fontSize: 12, fontWeight: 600 }}>
-            To<br />
-            <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} />
-          </label>
-          {(fromDate || toDate) && (
-            <button className="btn btn-ghost btn-sm" onClick={() => { setFromDate(''); setToDate(''); setShowAll(false) }}>Clear dates</button>
-          )}
-          <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6, opacity: fromDate ? 1 : 0.5 }}
-            title={fromDate ? '' : 'Pick a From date to show a whole period on one sheet'}>
-            <input type="checkbox" checked={showAll} disabled={!fromDate} onChange={e => setShowAll(e.target.checked)} />
-            Whole period on one sheet
-          </label>
-          <div style={{ flex: 1 }} />
-          <button className="btn btn-sm" disabled={!canOlder || pageLoading} onClick={goOlder}>◀ Older</button>
-          <button className="btn btn-sm" disabled={!canNewer || pageLoading} onClick={goNewer}>Newer ▶</button>
-          {canNewer && <button className="btn btn-ghost btn-sm" onClick={goLatest}>Latest</button>}
-        </div>
-        )}
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
           <button className="btn btn-sm" disabled={!!exporting || !sheetReady} onClick={handlePDF}>{exporting === 'pdf' ? '...' : '📄 PDF'}</button>
