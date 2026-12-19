@@ -168,6 +168,9 @@ export default function ClientStatement() {
   }, [id, activePlatform, isStaff])
 
   const allowed = isAdmin || (isStaff && client?.ledger_sheet_enabled === true)
+  const dateFiltered = !!(fromDate || toDate)
+  // Book mode with a date filter: every entry of those dates on one sheet.
+  const wholePeriod = showAll || (client?.ledger_book_enabled === true && dateFiltered)
 
   const statement = useMemo(() => {
     if (!client) return null
@@ -190,7 +193,7 @@ export default function ClientStatement() {
   }, [estimates])
 
   // Reset paging when the period or filter changes (not when a delivery name is edited).
-  const periodKey = `${client?.id}|${fromDate}|${toDate}|${showAll}|${rows.length}`
+  const periodKey = `${client?.id}|${fromDate}|${toDate}|${wholePeriod}|${rows.length}`
   useEffect(() => { setPageEnd(null); setNewerStack([]) }, [periodKey])
 
   async function ensureItems(ids) {
@@ -214,11 +217,11 @@ export default function ClientStatement() {
     if (!statement || !allowed) return
     let cancelled = false
     async function computePage() {
-      const end = showAll ? rows.length : (pageEnd ?? rows.length)
+      const end = wholePeriod ? rows.length : (pageEnd ?? rows.length)
       if (end <= 0) { setPage({ start: 0, end: 0 }); return }
 
       // A row needs at least 2 lines, so at most PAGE_LINES/2 + 1 rows can be on a page.
-      const windowStart = showAll ? 0 : Math.max(0, end - (Math.ceil(PAGE_LINES / 2) + 1))
+      const windowStart = wholePeriod ? 0 : Math.max(0, end - (Math.ceil(PAGE_LINES / 2) + 1))
       const ids = rows.slice(windowStart, end).filter(isExpandableBill).map(r => r.ref)
 
       setPageLoading(true)
@@ -232,7 +235,7 @@ export default function ClientStatement() {
       }
       if (cancelled) return
 
-      if (showAll) { setPage({ start: 0, end }); return }
+      if (wholePeriod) { setPage({ start: 0, end }); return }
       let lines = 0
       let start = end
       while (start > 0 && lines < PAGE_LINES) {
@@ -245,7 +248,7 @@ export default function ClientStatement() {
     return () => { cancelled = true }
     // receivedBy deliberately left out: editing a name must not reshuffle the page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statement, pageEnd, rows, showAll, allowed])
+  }, [statement, pageEnd, rows, wholePeriod, allowed])
 
   // ── Book mode: fixed numbered sheets from the very first entry ──
   const bookMode = client?.ledger_book_enabled === true
@@ -524,7 +527,7 @@ export default function ClientStatement() {
   })
 
   const handleWhatsApp = () => {
-    const text = `${client?.name || ''}\nTotal: ₹${money(closing)}`
+    const text = `${client?.name || ''}\nTotal: ₹${money(sheetClosing)}`
     let phone = client?.mobile ? String(client.mobile).replace(/\D/g, '') : ''
     if (phone.length === 10) phone = '91' + phone
     const waUrl = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`
@@ -574,24 +577,25 @@ export default function ClientStatement() {
     return <div className="app-container">{header}<div className="page" style={{ padding: 24, textAlign: 'center' }}>Not available.</div></div>
   }
 
+  const bookView = bookMode && !dateFiltered
   const pageRows = page ? rows.slice(page.start, page.end) : []
-  let oldBalance = pageRows.length ? oldBalanceBefore(pageRows[0]) : (statement?.broughtForward ?? 0)
-  let closing = pageRows.length ? pageRows[pageRows.length - 1].balance : oldBalance
-  let billed = pageRows.reduce((s, r) => s + Number(r.debit || 0), 0)
-  let received = pageRows.reduce((s, r) => s + Number(r.credit || 0), 0)
-  let adjustments = pageRows.reduce((s, r) => s + (r.isAdjustment ? Number(r.credit || 0) - Number(r.debit || 0) : 0), 0)
-  if (bookMode) {
-    const amountLines = (bookSheet?.lines || []).filter(l => l.type !== 'TOTAL' && l.type !== 'NAME')
-    oldBalance = bookSheet?.openingBalance ?? 0
-    closing = bookSheet?.closingBalance ?? 0
-    billed = amountLines.reduce((s, l) => s + (l.amount > 0 ? l.amount : 0), 0)
-    received = amountLines.reduce((s, l) => s + (l.amount < 0 ? -l.amount : 0), 0)
-    adjustments = 0
-  }
-  const sheetReady = bookMode ? !!bookSheet && !bookLoading : !!page && !pageLoading
+  const pageOldBalance = pageRows.length ? oldBalanceBefore(pageRows[0]) : (statement?.broughtForward ?? 0)
+  // Closing of the sheet being shared (WhatsApp text).
+  const sheetClosing = bookView
+    ? (bookSheet?.closingBalance ?? 0)
+    : (pageRows.length ? pageRows[pageRows.length - 1].balance : pageOldBalance)
 
-  const canOlder = !showAll && page && page.start > 0
-  const canNewer = !showAll && newerStack.length > 0
+  // Summary boxes: the whole account, or the chosen dates when a filter is applied.
+  const oldBalance = statement?.broughtForward ?? 0
+  const closing = statement?.closingBalance ?? 0
+  const billed = rows.reduce((s, r) => s + Number(r.debit || 0), 0)
+  const received = rows.reduce((s, r) => s + Number(r.credit || 0), 0)
+  const adjustments = rows.reduce((s, r) => s + (r.isAdjustment ? Number(r.credit || 0) - Number(r.debit || 0) : 0), 0)
+
+  const sheetReady = bookView ? !!bookSheet && !bookLoading : !!page && !pageLoading
+
+  const canOlder = !wholePeriod && page && page.start > 0
+  const canNewer = !wholePeriod && newerStack.length > 0
 
   function goOlder() {
     if (!canOlder) return
@@ -656,6 +660,9 @@ export default function ClientStatement() {
         )}
 
         {/* Staff-only: summary, filters, paging, export. Not part of the shared sheet. */}
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>
+          {dateFiltered ? 'For the chosen dates' : 'Whole account'}
+        </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10, marginBottom: 12 }}>
           <SummaryBox label="Old balance" value={oldBalance} />
           <SummaryBox label="Billed" value={billed} />
@@ -664,14 +671,27 @@ export default function ClientStatement() {
         </div>
 
         {bookMode ? (
-          <div className="card" style={{ padding: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
-            <strong style={{ fontSize: 14 }}>{bookSheet ? `Sheet No. ${sheetLabel(client.party_code, bookSheet.sheetNo)}` : ''}</strong>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{sheets.length ? `${sheetIdx + 1} of ${sheets.length}` : ''}</span>
+          <div className="card" style={{ padding: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 12 }}>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>
+              From<br />
+              <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} />
+            </label>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>
+              To<br />
+              <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} />
+            </label>
+            {dateFiltered && (
+              <button className="btn btn-ghost btn-sm" onClick={() => { setFromDate(''); setToDate('') }}>Clear dates (back to sheets)</button>
+            )}
             <div style={{ flex: 1 }} />
+            {bookView && (<>
+            <strong style={{ fontSize: 14, alignSelf: 'center' }}>{bookSheet ? `Sheet No. ${sheetLabel(client.party_code, bookSheet.sheetNo)}` : ''}</strong>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>{sheets.length ? `${sheetIdx + 1} of ${sheets.length}` : ''}</span>
             <button className="btn btn-sm" disabled={sheetIdx <= 0 || bookLoading} onClick={() => setBookIdx(sheetIdx - 1)}>◀ Older</button>
             <button className="btn btn-sm" disabled={sheetIdx < 0 || sheetIdx >= sheets.length - 1 || bookLoading}
               onClick={() => setBookIdx(sheetIdx + 1 >= sheets.length - 1 ? null : sheetIdx + 1)}>Newer ▶</button>
             {sheetIdx >= 0 && sheetIdx < sheets.length - 1 && <button className="btn btn-ghost btn-sm" onClick={() => setBookIdx(null)}>Latest</button>}
+            </>)}
           </div>
         ) : (
         <div className="card" style={{ padding: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 12 }}>
@@ -708,7 +728,7 @@ export default function ClientStatement() {
 
         {error && <div style={{ color: 'var(--danger-color)', marginBottom: 8 }}>{error}</div>}
 
-        {bookMode ? (
+        {bookView ? (
           !sheetReady ? (
             <div style={{ textAlign: 'center', padding: 20 }}>Loading...</div>
           ) : (
@@ -732,7 +752,7 @@ export default function ClientStatement() {
             <StatementSheet
               client={client}
               rows={pageRows}
-              oldBalance={oldBalance}
+              oldBalance={pageOldBalance}
               itemsById={itemsById}
               receivedBy={receivedBy}
               nameSuggestions={nameSuggestions}
