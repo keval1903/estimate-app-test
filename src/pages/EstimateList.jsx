@@ -168,6 +168,7 @@ export default function EstimateList() {
           if (qty > 0) {
             const p = prodMap[it.product_id]
             const newStock = Number(p.stock) - qty
+            p.stock = newStock // keep the running stock, so repeated lines of the same product all deduct
             await supabase.from('products').update({ stock: newStock }).eq('id', p.id)
             await supabase.from('stock_history').insert({
               product_id: p.id,
@@ -176,7 +177,8 @@ export default function EstimateList() {
               estimate_id: est.id,
               bill_number: est.bill_number?.toString(),
               site_name: est.site_name,
-              platform: activePlatform
+              platform: activePlatform,
+              alternative_code: it.alternative_code_snapshot ? it.alternative_code_snapshot.trim().toUpperCase().replace(/\s+/g, ' ') : null
             })
           }
         }
