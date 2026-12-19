@@ -30,9 +30,11 @@ function checkInvariants(sheets, closing) {
   sheets.forEach((s, k) => {
     assert.ok(s.lines.length <= N - 1, `sheet ${s.sheetNo} too long`)
     if (s.full) {
-      assert.equal(s.lines.length, N - 1, `full sheet ${s.sheetNo} must have ${N} lines`)
-      assert.equal(s.lines[N - 2].type, 'TOTAL', `last line of sheet ${s.sheetNo} must be a Total`)
-      assert.equal(s.lines[N - 2].balance, s.closingBalance)
+      const len = s.lines.length
+      assert.ok(len === N - 1 || len === N - 3, `full sheet ${s.sheetNo} must have ${N} lines (or end early with 2 blank)`)
+      if (len === N - 3) assert.equal(sheets[k + 1].lines[0].part, 0, 'early end only before a new entry')
+      assert.equal(s.lines[len - 1].type, 'TOTAL', `last line of sheet ${s.sheetNo} must be a Total`)
+      assert.equal(s.lines[len - 1].balance, s.closingBalance)
     } else {
       assert.equal(k, sheets.length - 1, 'only the last sheet may be partly filled')
     }
@@ -315,4 +317,28 @@ test('sales return lists its items with minus amounts', () => {
   const st2 = buildStatement({ client, estimates: [b.est, del], payments: [] })
   const [s2] = computeBook({ rows: st2.rows, itemsById: { e1: b.items, r1: retItems }, anchor: historyStartAnchor(1) })
   assert.deepEqual(s2.lines.filter(l => l.ref === 'r1').map(l => l.type), ['RETURN', 'TOTAL'])
+})
+
+test('only the delivery name would fit: the bill starts on the next sheet', () => {
+  // 21 items + Total = 22 lines (slots 2..23); next bill would get only slot 24 before the Total
+  const b1 = bill('2026-01-01', 1, Array(21).fill(10))
+  const b2 = bill('2026-01-02', 2, [100, 200])
+  const d = setup([b1, b2], [], { e2: 'A 1806, KAIROS' })
+  const sheets = computeBook({ ...d, anchor: historyStartAnchor(1) })
+  checkInvariants(sheets, d.closing)
+  assert.equal(sheets[0].lines.length, 22)
+  assert.equal(sheets[0].full, true)
+  assert.equal(sheets[0].lines[21].type, 'TOTAL')
+  assert.equal(sheets[0].lines[21].running, undefined)
+  assert.deepEqual(sheets[1].lines.map(l => l.type), ['NAME', 'ITEM', 'ITEM', 'TOTAL'])
+  assert.equal(sheets[1].lines[0].contd, undefined)
+  assert.equal(sheets[1].openingBalance, 210)
+})
+
+test('a payment at line 24 still fits with its Total on line 25', () => {
+  const b1 = bill('2026-01-01', 1, Array(21).fill(10))
+  const d = setup([b1], [pay('2026-01-02', 'p1', 50)])
+  const sheets = computeBook({ ...d, anchor: historyStartAnchor(1) })
+  assert.equal(sheets[0].lines.length, 24)
+  assert.deepEqual(sheets[0].lines.slice(22).map(l => l.type), ['PAYMENT', 'TOTAL'])
 })

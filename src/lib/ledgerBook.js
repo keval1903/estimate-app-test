@@ -6,6 +6,8 @@
 //  - A full sheet always ends with a TOTAL line. If the line due at the last slot is not a
 //    TOTAL, a running TOTAL is put there instead and the entry continues on the next sheet.
 //  - A bill is split across sheets; its first line on the next sheet is marked `contd`.
+//    If only one line of a new bill would fit (line N-1), the sheet ends early instead
+//    (its last two lines stay blank) and the bill starts on the next sheet.
 //  - Next sheet's opening balance = previous sheet's closing balance.
 //  - Locked sheets never change: work continues after a sheet's `endCursor`. If today's data
 //    gives a different balance at that point (old bill edited, back-dated entry, deletion),
@@ -209,6 +211,12 @@ export function paginate(lines, { openingBalance, firstSheetNo, startCursor, lin
   while (i < lines.length) {
     if (!sheet) open()
     const l = lines[i]
+    // Only one line of a new entry would fit before the closing Total (e.g. just the delivery
+    // name): leave the last lines blank and start the entry on the next sheet, like paper.
+    if (sheet.lines.length === slots - 2 && l.part === 0 && !l.synthetic && l.rowLineCount > 2) {
+      close(true)
+      continue
+    }
     const atLastSlot = sheet.lines.length === slots - 1
     if (atLastSlot && l.type !== 'TOTAL') {
       // Running total at the last slot; this line moves to the next sheet.
