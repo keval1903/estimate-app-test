@@ -1,0 +1,223 @@
+// Ledger book: fixed, numbered sheets like the paper book (pure, no Supabase calls).
+//
+// Rules (see tests/PLAN-ledger-book-sheets.md):
+//  - Every sheet has LINES_PER_SHEET lines. Line 1 is "Old balance" (not stored in `lines`),
+//    so a sheet holds at most LINES_PER_SHEET - 1 lines.
+//  - A full sheet always ends with a TOTAL line. If the line due at the last slot is not a
+//    TOTAL, a running TOTAL is put there instead and the entry continues on the next sheet.
+//  - A bill is split across sheets; its first line on the next sheet is marked `contd`.
+//  - Next sheet's opening balance = previous sheet's closing balance.
+//  - Locked sheets never change: work continues after a sheet's `endCursor`. If today's data
+//    gives a different balance at that point (old bill edited, back-dated entry, deletion),
+//    one CORRECTION line + TOTAL is added at the start of the live lines.
+//
+// Input `rows` are statement rows from buildStatement() (statementCalc.js), normally the whole
+// history: buildStatement({ client, estimates, payments }).rows
+
+import { normalizeDateString } from './statementCalc.js'
+
+export const LINES_PER_SHEET = 25
+
+const PIECE_TYPES = ['SQFT', 'INCH', 'FEET']
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100
+const num = (v) => Number(v) || 0
+
+/** Sheet label like "KT-01". */
+export function sheetLabel(partyCode, sheetNo) {
+  const n = String(sheetNo).padStart(2, '0')
+  return partyCode ? `${partyCode}-${n}` : n
+}
+
+/** Total order key of a statement row: date, then entry time, then bill number, then id. */
+export function rowKey(row) {
+  const d = normalizeDateString(row.date) || '0000-00-00'
+  const t = String(Math.max(0, Math.floor(num(row.createdAt)))).padStart(15, '0')
+  const b = String(Math.max(0, Math.floor(num(row.billNumber)))).padStart(10, '0')
+  return `${d}|${t}|${b}|${row.ref || ''}`
+}
+
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
+function itemLine(it) {
+  const pieces = PIECE_TYPES.includes(it.calculation_type_snapshot)
+  const qtyVal = pieces ? it.nos : it.quantity
+  const qty = qtyVal == null || qtyVal === '' ? '' : (Number(qtyVal) % 1 === 0 ? String(Number(qtyVal)) : Number(qtyVal).toFixed(2))
+  const size = pieces && it.length_snapshot && it.width_snapshot ? ` (${it.length_snapshot} x ${it.width_snapshot})` : ''
+  const label = (it.alternative_code_snapshot || it.product_name_snapshot || '') + size + (it.remark ? ` - ${it.remark}` : '')
+  return { label, qty, unit: pieces ? 'Nos.' : (it.unit_snapshot || ''), rate: num(it.rate), amount: round2(num(it.amount)) }
+}
+
+/**
+ * The printable lines of one statement row (without balances).
+ * Every row ends with its own TOTAL line.
+ */
+export function rowLines(row, itemsById = {}, receivedBy = {}) {
+  const key = rowKey(row)
+  const base = { rowKey: key, ref: row.ref || null, date: normalizeDateString(row.date), kind: row.kind }
+  const out = []
+  const debit = num(row.debit)
+  const credit = num(row.credit)
+
+  if (row.kind === 'BILL') {
+    const name = receivedBy[row.ref]
+    if (name) out.push({ ...base, type: 'NAME', label: name, amount: 0 })
+    if (row.isDeleted) {
+      out.push({ ...base, type: 'DELETED_BILL', billNumber: row.billNumber, amount: round2(debit) })
+    } else {
+      const items = itemsById[row.ref] || []
+      if (items.length === 0) {
+        out.push({ ...base, type: 'BILL_ONLY', billNumber: row.billNumber, amount: round2(debit) })
+      } else {
+        let sum = 0
+        items.forEach((it, idx) => {
+          const l = itemLine(it)
+          sum = round2(sum + l.amount)
+          out.push({ ...base, type: 'ITEM', itemId: it.id, srNo: idx + 1, ...l })
+        })
+        const diff = round2(debit - sum)
+        if (diff !== 0) out.push({ ...base, type: 'BILL_DIFF', label: 'GST / Round off', amount: diff })
+      }
+    }
+  } else if (row.kind === 'RETURN') {
+    out.push({ ...base, type: 'RETURN', billNumber: row.billNumber, isDeleted: !!row.isDeleted, amount: round2(-credit) })
+  } else if (row.kind === 'PAYMENT') {
+    out.push({ ...base, type: 'PAYMENT', paymentMode: row.paymentMode || '', reference: row.reference || '', description: row.description || '', amount: round2(-credit) })
+  } else if (row.kind === 'MANUAL_DEBIT') {
+    out.push({ ...base, type: 'MANUAL_DEBIT', paymentMode: row.paymentMode || '', description: row.description || '', amount: round2(debit) })
+  } else if (row.kind === 'OPENING') {
+    out.push({ ...base, type: 'OPENING', label: 'Opening Balance', amount: round2(debit - credit) })
+  } else {
+    return [] // QUOTE and anything else: no effect on the book
+  }
+  out.push({ ...base, type: 'TOTAL', amount: 0 })
+  return out.map((l, i) => ({ ...l, part: i }))
+}
+
+function sortedRows(rows) {
+  return rows
+    .filter(r => r.kind !== 'QUOTE')
+    .map((r, i) => ({ r, k: rowKey(r), i }))
+    .sort((a, b) => cmp(a.k, b.k) || a.i - b.i)
+}
+
+/**
+ * Balance of the account at a cursor position, from today's data.
+ * cursor = { rowKey, part, done }: everything before rowKey is counted; for the row at rowKey,
+ * all of it when done, otherwise its first `part` lines.
+ */
+export function balanceAtCursor(rows, cursor, itemsById = {}, receivedBy = {}) {
+  let bal = 0
+  for (const { r, k } of sortedRows(rows)) {
+    const c = cmp(k, cursor.rowKey)
+    if (c < 0 || (c === 0 && cursor.done)) {
+      bal = round2(bal + num(r.debit) - num(r.credit))
+    } else if (c === 0) {
+      const ls = rowLines(r, itemsById, receivedBy)
+      for (const l of ls.slice(0, cursor.part)) bal = round2(bal + l.amount)
+    }
+  }
+  return bal
+}
+
+/** The starting point of a new book: old balance = ledger balance before startDate. */
+export function startAnchor(rows, startDate, firstSheetNo = 1) {
+  const endCursor = { rowKey: `${normalizeDateString(startDate)}|`, part: 0, done: true }
+  return { sheetNo: firstSheetNo - 1, closingBalance: balanceAtCursor(rows, endCursor), endCursor }
+}
+
+/**
+ * Lines after the anchor's cursor (with a CORRECTION first when the data before it changed),
+ * each with its running balance.
+ */
+export function liveLines(rows, anchor, itemsById = {}, receivedBy = {}) {
+  const cursor = anchor.endCursor
+  const out = []
+  let bal = round2(num(anchor.closingBalance))
+
+  const actual = balanceAtCursor(rows, cursor, itemsById, receivedBy)
+  const diff = round2(actual - bal)
+  if (diff !== 0) {
+    const base = { rowKey: '~correction', ref: null, date: '', kind: 'CORRECTION', synthetic: true }
+    bal = round2(bal + diff)
+    out.push({ ...base, type: 'CORRECTION', label: 'Correction to earlier sheets', amount: diff, part: 0, balance: bal })
+    out.push({ ...base, type: 'TOTAL', amount: 0, part: 1, balance: bal })
+  }
+
+  for (const { r, k } of sortedRows(rows)) {
+    const c = cmp(k, cursor.rowKey)
+    if (c < 0 || (c === 0 && cursor.done)) continue
+    let ls = rowLines(r, itemsById, receivedBy)
+    if (c === 0) ls = ls.slice(Math.min(cursor.part, ls.length - 1)) // clamp: the TOTAL always remains
+    for (const l of ls) {
+      bal = round2(bal + l.amount)
+      out.push({ ...l, rowLineCount: ls[ls.length - 1].part + 1, balance: bal })
+    }
+  }
+  return out
+}
+
+/**
+ * Split lines into sheets.
+ * Returns [{ sheetNo, openingBalance, lines, closingBalance, full, endCursor }].
+ * The last sheet is the current (not full) one; it may be empty.
+ */
+export function paginate(lines, { openingBalance, firstSheetNo, startCursor, linesPerSheet = LINES_PER_SHEET }) {
+  const slots = linesPerSheet - 1
+  const sheets = []
+  let sheet = null
+  let cursor = startCursor
+  let bal = round2(num(openingBalance))
+  let lastRowOnSheet = null
+
+  const open = () => {
+    sheet = { sheetNo: firstSheetNo + sheets.length, openingBalance: bal, lines: [], closingBalance: bal, full: false, endCursor: cursor }
+    lastRowOnSheet = null
+  }
+  const close = (full) => {
+    sheet.full = full
+    sheet.closingBalance = bal
+    sheet.endCursor = cursor
+    sheets.push(sheet)
+    sheet = null
+  }
+
+  open()
+  let i = 0
+  while (i < lines.length) {
+    if (!sheet) open()
+    const l = lines[i]
+    const atLastSlot = sheet.lines.length === slots - 1
+    if (atLastSlot && l.type !== 'TOTAL') {
+      // Running total at the last slot; this line moves to the next sheet.
+      sheet.lines.push({ rowKey: l.rowKey, ref: l.ref, date: '', kind: l.kind, type: 'TOTAL', running: true, synthetic: true, amount: 0, balance: bal })
+      close(true)
+      continue
+    }
+    const placed = { ...l }
+    delete placed.rowLineCount
+    if (l.rowKey !== lastRowOnSheet && l.part > 0 && !l.synthetic) placed.contd = true
+    lastRowOnSheet = l.rowKey
+    sheet.lines.push(placed)
+    bal = l.balance
+    if (!l.synthetic) cursor = { rowKey: l.rowKey, part: l.part + 1, done: l.part + 1 >= l.rowLineCount }
+    i++
+    if (sheet.lines.length === slots) close(true)
+  }
+  if (sheet) close(false)
+  else { open(); close(false) }
+  return sheets
+}
+
+/**
+ * Whole book after an anchor (a locked sheet or the start marker).
+ * anchor = { sheetNo, closingBalance, endCursor }
+ */
+export function computeBook({ rows, itemsById = {}, receivedBy = {}, anchor, linesPerSheet = LINES_PER_SHEET }) {
+  const lines = liveLines(rows, anchor, itemsById, receivedBy)
+  return paginate(lines, {
+    openingBalance: anchor.closingBalance,
+    firstSheetNo: anchor.sheetNo + 1,
+    startCursor: anchor.endCursor,
+    linesPerSheet
+  })
+}
