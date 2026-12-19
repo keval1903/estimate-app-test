@@ -26,6 +26,7 @@ function lineLabel(l) {
       return l.label
     case 'BILL_ONLY': return `Bill #${formatBillNumber(l.billNumber)}`
     case 'DELETED_BILL': return `Bill #${formatBillNumber(l.billNumber)} (deleted)`
+    case 'RETURN_HEAD': return `Sales Return #${formatBillNumber(l.billNumber)}`
     case 'RETURN': return `Sales Return #${formatBillNumber(l.billNumber)}${l.isDeleted ? ' (deleted)' : ''}`
     case 'PAYMENT': return [l.paymentMode || l.description || 'Payment', l.reference].filter(Boolean).join(' · ')
     case 'MANUAL_DEBIT': return [l.description || 'Debit', l.paymentMode].filter(Boolean).join(' · ')

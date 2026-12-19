@@ -19,7 +19,7 @@ import { useToast } from '../hooks/useToast.jsx'
 import { supabase } from '../lib/supabase'
 import { formatBillNumber } from '../lib/formatters'
 import { buildStatement } from '../lib/statementCalc'
-import { computeBook, historyStartAnchor, sheetLabel } from '../lib/ledgerBook'
+import { computeBook, historyStartAnchor, sheetLabel, rowNeedsItems } from '../lib/ledgerBook'
 import BookSheet from '../components/BookSheet.jsx'
 
 const PAGE_LINES = 25
@@ -264,7 +264,7 @@ export default function ClientStatement() {
     if (!bookMode || !allowed) return
     let cancelled = false
     async function loadBookItems() {
-      const ids = fullRows.filter(isExpandableBill).map(r => r.ref)
+      const ids = fullRows.filter(rowNeedsItems).map(r => r.ref)
       if (ids.some(mid => !(mid in itemsRef.current))) setBookLoading(true)
       try {
         await ensureItems(ids)

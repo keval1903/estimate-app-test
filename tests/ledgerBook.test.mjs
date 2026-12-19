@@ -295,3 +295,24 @@ test('whole history: rows without a date are still included', () => {
   assert.equal(sheets[sheets.length - 1].closingBalance, d.closing)
   assert.equal(d.closing, 570)
 })
+
+test('sales return lists its items with minus amounts', () => {
+  const b = bill('2026-01-01', 1, [500, 300])
+  const ret = { id: 'r1', bill_number: 2, bill_date: '2026-01-05', type: 'RETURN', grand_total: 210, created_at: '2026-01-05T10:00:00Z' }
+  const retItems = [{ id: 'ri1', estimate_id: 'r1', product_name_snapshot: 'ITEM A', quantity: 2, unit_snapshot: 'Nos', rate: 50, amount: 100 },
+                    { id: 'ri2', estimate_id: 'r1', product_name_snapshot: 'ITEM B', quantity: 1, unit_snapshot: 'Nos', rate: 100, amount: 100 }]
+  const client = { opening_balance: 0, created_at: '2025-01-01' }
+  const st = buildStatement({ client, estimates: [b.est, ret], payments: [] })
+  const [s] = computeBook({ rows: st.rows, itemsById: { e1: b.items, r1: retItems }, anchor: historyStartAnchor(1) })
+  const r = s.lines.filter(l => l.ref === 'r1')
+  assert.deepEqual(r.map(l => l.type), ['RETURN_HEAD', 'ITEM', 'ITEM', 'BILL_DIFF', 'TOTAL'])
+  assert.deepEqual(r.slice(1, 3).map(l => [l.srNo, l.amount]), [[1, -100], [2, -100]])
+  assert.equal(r[3].amount, -10)
+  assert.equal(s.closingBalance, 590)
+  assert.equal(s.closingBalance, st.closingBalance)
+  // a deleted return stays one line
+  const del = { ...ret, type: 'DELETED_RETURN' }
+  const st2 = buildStatement({ client, estimates: [b.est, del], payments: [] })
+  const [s2] = computeBook({ rows: st2.rows, itemsById: { e1: b.items, r1: retItems }, anchor: historyStartAnchor(1) })
+  assert.deepEqual(s2.lines.filter(l => l.ref === 'r1').map(l => l.type), ['RETURN', 'TOTAL'])
+})

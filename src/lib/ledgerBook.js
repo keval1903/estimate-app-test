@@ -36,6 +36,9 @@ export function rowKey(row) {
   return `${d}|${t}|${b}|${row.ref || ''}`
 }
 
+/** Rows whose items are printed (bills and sales returns that are not deleted). */
+export const rowNeedsItems = (row) => (row.kind === 'BILL' || row.kind === 'RETURN') && !row.isDeleted
+
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 function itemLine(it) {
@@ -79,7 +82,22 @@ export function rowLines(row, itemsById = {}, receivedBy = {}) {
       }
     }
   } else if (row.kind === 'RETURN') {
-    out.push({ ...base, type: 'RETURN', billNumber: row.billNumber, isDeleted: !!row.isDeleted, amount: round2(-credit) })
+    const items = row.isDeleted ? [] : (itemsById[row.ref] || [])
+    if (items.length === 0) {
+      out.push({ ...base, type: 'RETURN', billNumber: row.billNumber, isDeleted: !!row.isDeleted, amount: round2(-credit) })
+    } else {
+      // Heading line, then every returned item with a minus amount (like a bill, but taken off).
+      out.push({ ...base, type: 'RETURN_HEAD', billNumber: row.billNumber, amount: 0 })
+      let sum = 0
+      items.forEach((it, idx) => {
+        const l = itemLine(it)
+        l.amount = round2(-l.amount)
+        sum = round2(sum + l.amount)
+        out.push({ ...base, type: 'ITEM', itemId: it.id, srNo: idx + 1, ...l })
+      })
+      const diff = round2(-credit - sum)
+      if (diff !== 0) out.push({ ...base, type: 'BILL_DIFF', label: 'GST / Round off', amount: diff })
+    }
   } else if (row.kind === 'PAYMENT') {
     out.push({ ...base, type: 'PAYMENT', paymentMode: row.paymentMode || '', reference: row.reference || '', description: row.description || '', amount: round2(-credit) })
   } else if (row.kind === 'MANUAL_DEBIT') {
