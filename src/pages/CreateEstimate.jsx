@@ -11,6 +11,7 @@ import { useAuth } from '../context/AuthContext'
 import { formatBillNumber } from '../lib/formatters'
 import { useHistory } from '../hooks/useHistory.js'
 import { assignEstimateItemIds } from '../lib/estimateItemIds.js'
+import { fetchProductMap } from '../lib/stockUtils.js'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 function todayIST() {
@@ -397,10 +398,16 @@ export default function CreateEstimate() {
   useEffect(() => {
     async function loadProducts() {
       try {
-        const [batch1, batch2] = await Promise.all([
-          supabase.from('products').select('*').order('product_name').range(0, 999),
-          supabase.from('products').select('*').order('product_name').range(1000, 1999)
-        ])
+        // Load every product (Supabase returns at most 1000 rows per request).
+        // Ordered by name then id so pages never overlap or skip a product.
+        const rawData = []
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await supabase.from('products').select('*')
+            .order('product_name').order('id').range(from, from + 999)
+          if (error) throw error
+          rawData.push(...(data || []))
+          if (!data || data.length < 1000) break
+        }
         
         let altCodes = []
         if (activePlatform === 'laminea') {
@@ -422,7 +429,6 @@ export default function CreateEstimate() {
           }
         }
         
-        const rawData = [...(batch1.data || []), ...(batch2.data || [])]
         const mapped = rawData.filter(p => p[`in_${activePlatform}`] === true).map(p => ({
           ...p,
           rate: p[`rate_${activePlatform}`] !== undefined && p[`rate_${activePlatform}`] !== null ? p[`rate_${activePlatform}`] : (p.rate || 0)
@@ -1332,7 +1338,9 @@ export default function CreateEstimate() {
               origCodeUsage[oi.product_id][codeKey] = (origCodeUsage[oi.product_id][codeKey] || 0) + qty
             }
           }
-          for (const p of allProducts) {
+          // Load the bill's own products fresh by id, so no product is ever skipped
+          const stockProdMap = await fetchProductMap([...items, ...(isEdit ? originalItems : [])])
+          for (const p of Object.values(stockProdMap)) {
             if (p.has_stock) {
               const curr = netUsage[p.id] || 0
               const orig = origUsage[p.id] || 0
@@ -1543,7 +1551,9 @@ export default function CreateEstimate() {
             if (!netCodeUsage[it.product_id]) netCodeUsage[it.product_id] = {}
             netCodeUsage[it.product_id][codeKey] = (netCodeUsage[it.product_id][codeKey] || 0) + qty
           }
-          for (const p of allProducts) {
+          // Load the bill's own products fresh by id, so no product is ever skipped
+          const stockProdMap = await fetchProductMap(items)
+          for (const p of Object.values(stockProdMap)) {
             if (p.has_stock) {
               const curr = netUsage[p.id] || 0
               if (curr !== 0) {

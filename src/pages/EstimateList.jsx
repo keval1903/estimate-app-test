@@ -4,7 +4,7 @@ import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
-import { restoreStockForEstimates } from '../lib/stockUtils.js'
+import { restoreStockForEstimates, fetchProductMap } from '../lib/stockUtils.js'
 import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
 import { isFuzzyMatch } from '../lib/searchUtils'
 import { formatBillNumber } from '../lib/formatters'
@@ -158,9 +158,7 @@ export default function EstimateList() {
       const { data: items } = await supabase.from('estimate_items').select('*').eq('estimate_id', est.id).order('serial_number')
       if (!items) throw new Error('Could not load items')
 
-      const { data: allProducts } = await supabase.from('products').select('*')
-      const prodMap = {}
-      for (const p of (allProducts || [])) prodMap[p.id] = p
+      const prodMap = await fetchProductMap(items)
 
       // No stock sufficiency check: stock is allowed to go negative
 

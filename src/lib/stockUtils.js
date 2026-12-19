@@ -1,5 +1,19 @@
 import { supabase } from './supabase'
 
+// Load exactly the products used by the given items, keyed by id.
+// (Loading the whole products table returns at most 1000 rows in no fixed order,
+// so some products were randomly missing and their stock was silently skipped.)
+export async function fetchProductMap(items) {
+  const ids = [...new Set((items || []).map(it => it.product_id).filter(Boolean))]
+  const prodMap = {}
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await supabase.from('products').select('*').in('id', ids.slice(i, i + 200))
+    if (error) throw error
+    for (const p of (data || [])) prodMap[p.id] = p
+  }
+  return prodMap
+}
+
 export async function restoreStockForEstimates(estIds) {
   if (!estIds || estIds.length === 0) return;
   
@@ -11,9 +25,7 @@ export async function restoreStockForEstimates(estIds) {
       
     if (!items || items.length === 0) return;
 
-    const { data: allProducts } = await supabase.from('products').select('*');
-    const prodMap = {};
-    for (const p of (allProducts || [])) prodMap[p.id] = p;
+    const prodMap = await fetchProductMap(items);
 
     for (const it of items) {
       if (it.product_id && prodMap[it.product_id] && prodMap[it.product_id].has_stock) {

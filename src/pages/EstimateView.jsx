@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
 import { formatBillNumber } from '../lib/formatters'
 import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
+import { fetchProductMap } from '../lib/stockUtils.js'
 
 
 function getInternalItemName(item, docType) {
@@ -305,9 +306,7 @@ export default function EstimateView() {
     if (!window.confirm('Revert this Estimate to a Quotation? Stock will be added back and ledger entries will be removed.')) return
     setConverting(true)
     try {
-      const { data: allProducts } = await supabase.from('products').select('*')
-      const prodMap = {}
-      for (const p of (allProducts || [])) prodMap[p.id] = p
+      const prodMap = await fetchProductMap(items)
 
       // 1. Perform stock addition (Revert deduction)
       for (const it of items) {
@@ -364,9 +363,7 @@ export default function EstimateView() {
     const deliveryName = await askDeliveryName(activePlatform, estimate?.client_id)
     setConverting(true)
     try {
-      const { data: allProducts } = await supabase.from('products').select('*')
-      const prodMap = {}
-      for (const p of (allProducts || [])) prodMap[p.id] = p
+      const prodMap = await fetchProductMap(items)
 
       // 1. No stock sufficiency check: stock is allowed to go negative
 
