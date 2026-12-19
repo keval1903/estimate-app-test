@@ -296,7 +296,24 @@ export default function CreateEstimate() {
         const q = (it.sheetCode || '').trim().toLowerCase();
         
         let foundProduct = null;
-        if (q) {
+        const norm = v => String(v || '').replace(/\s+/g, '').toLowerCase();
+        // 1) Picked from the dropdown: the sheet remembers the exact product / alternative code.
+        if (it.mappingId) {
+          foundProduct = searchOptions.find(p => p.mapping_id_snapshot === it.mappingId) || null;
+        }
+        if (!foundProduct && it.productId) {
+          foundProduct = searchOptions.find(p => p.id === it.productId && !p.mapping_id_snapshot) || null;
+        }
+        // 2) Exact code or name (older sheets saved before the link was kept).
+        if (!foundProduct && q) {
+          const qn = norm(q);
+          const exact = searchOptions.filter(p => p.alternative_code_snapshot
+            ? norm(p.alternative_code_snapshot) === qn
+            : (norm(p.product_code) === qn || norm(p.product_name) === qn));
+          if (exact.length === 1) foundProduct = exact[0];
+        }
+        // 3) Loose search, only when it finds exactly one product.
+        if (!foundProduct && q) {
           const qNoSpace = q.replace(/\s+/g, '');
           const searchTerms = q.split(/\s+/);
           const results = searchOptions.filter(p => {

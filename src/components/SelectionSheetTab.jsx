@@ -76,10 +76,16 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
     async function loadProducts() {
       if (!activePlatform) return
       try {
-        const [batch1, batch2] = await Promise.all([
-          supabase.from('products').select('id, product_name, product_code, in_laminea, in_ccai, in_dc, in_phs').order('product_name').range(0, 999),
-          supabase.from('products').select('id, product_name, product_code, in_laminea, in_ccai, in_dc, in_phs').order('product_name').range(1000, 1999)
-        ])
+        // Every product (Supabase returns at most 1000 rows per request).
+        const rawData = []
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await supabase.from('products')
+            .select('id, product_name, product_code, in_laminea, in_ccai, in_dc, in_phs')
+            .order('product_name').order('id').range(from, from + 999)
+          if (error) throw error
+          rawData.push(...(data || []))
+          if (!data || data.length < 1000) break
+        }
         let altCodes = []
         if (activePlatform === 'laminea') {
           let from = 0
@@ -87,7 +93,7 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
           while (true) {
             const { data, error } = await supabase
               .from('laminea_product_codes')
-              .select('id, product_id, code, products(product_code, product_name)')
+              .select('id, product_id, alternative_code, laminea_code_groups(is_active)')
               .eq('is_active', true)
               .order('id')
               .range(from, from + limit - 1)
@@ -98,17 +104,18 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
           }
         }
         
-        const rawData = [...(batch1.data || []), ...(batch2.data || [])]
         const mapped = rawData.filter(p => p[`in_${activePlatform}`] === true)
         let options = [...mapped]
         if (activePlatform === 'laminea' && altCodes.length > 0) {
           altCodes.forEach(alt => {
+            if (alt.laminea_code_groups && alt.laminea_code_groups.is_active === false) return
             const actualProduct = mapped.find(p => p.id === alt.product_id)
             if (actualProduct) {
                options.push({
                  ...actualProduct,
-                 display_label: `${alt.code} (${actualProduct.product_code || actualProduct.product_name})`,
-                 search_code: alt.code
+                 display_label: `${alt.alternative_code} (${actualProduct.product_code || actualProduct.product_name})`,
+                 search_code: alt.alternative_code,
+                 mapping_id: alt.id
                })
             }
           })
@@ -166,8 +173,12 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
   ]
 
   function handleTableChange(index, field, value) {
+    handleRowPatch(index, { [field]: value })
+  }
+
+  function handleRowPatch(index, patch) {
     const newData = [...currentTableData]
-    newData[index] = { ...newData[index], [field]: value }
+    newData[index] = { ...newData[index], ...patch }
     if (onTableUpdate) onTableUpdate(newData)
   }
 
@@ -637,7 +648,8 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                           type="text" 
                           value={row.sheetCode} 
                           onChange={e => {
-                            handleTableChange(i, 'sheetCode', e.target.value);
+                            // Typed by hand: no longer linked to a picked product.
+                            handleRowPatch(i, { sheetCode: e.target.value, productId: null, mappingId: null });
                             if (e.target.value.trim()) setActiveSheetCodeDropdown(i);
                             else setActiveSheetCodeDropdown(null);
                           }}
@@ -683,7 +695,9 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                                   onMouseDown={(e) => {
                                     e.preventDefault();
                                     const codeToSet = p.search_code || p.product_code || p.product_name;
-                                    handleTableChange(i, 'sheetCode', codeToSet);
+                                    // Remember exactly which product / alternative code was picked,
+                                    // so Convert to Quotation links the right product.
+                                    handleRowPatch(i, { sheetCode: codeToSet, productId: p.id, mappingId: p.mapping_id || null });
                                     setActiveSheetCodeDropdown(null);
                                   }}
                                   onMouseEnter={() => setHighlightedSheetCodeIndex(optIdx)}
