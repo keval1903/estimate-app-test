@@ -5,7 +5,7 @@ import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
-import { formatBillNumber } from '../lib/formatters'
+import { formatBillNumber, todayIST } from '../lib/formatters'
 import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
 import { fetchProductMap } from '../lib/stockUtils.js'
 
@@ -360,7 +360,7 @@ export default function EstimateView() {
 
   async function handleConvertToEstimate() {
     if (!window.confirm('Convert this Quotation to an Estimate? Stock will be deducted.')) return
-    const deliveryName = await askDeliveryName(activePlatform, estimate?.client_id)
+    const deliveryName = await askDeliveryName(activePlatform, estimate?.client_id, estimate?.site_name)
     setConverting(true)
     try {
       const prodMap = await fetchProductMap(items)
@@ -402,9 +402,12 @@ export default function EstimateView() {
         }
       }
 
+      // The estimate is dated the day it is converted (shown on the bill and in the Statement).
+      const convertDate = todayIST()
       const { error } = await supabase.from('estimates').update({
         type: 'ESTIMATE',
         client_id: finalClientId,
+        bill_date: convertDate,
         updated_at: new Date().toISOString()
       }).eq('id', id).eq('platform', activePlatform)
 
@@ -426,7 +429,7 @@ export default function EstimateView() {
             rate: Number(it.rate) || 0,
             amount: Number(it.amount) || 0,
             bill_number: estimate.bill_number,
-            bill_date: estimate.bill_date
+            bill_date: convertDate
           };
         }).filter(r => r.quantity > 0 || r.amount > 0);
 

@@ -7,7 +7,7 @@ import { useToast } from '../hooks/useToast.jsx'
 import { restoreStockForEstimates, fetchProductMap } from '../lib/stockUtils.js'
 import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
 import { isFuzzyMatch } from '../lib/searchUtils'
-import { formatBillNumber } from '../lib/formatters'
+import { formatBillNumber, todayIST } from '../lib/formatters'
 
 export default function EstimateList() {
   const { role } = useAuth()
@@ -152,7 +152,7 @@ export default function EstimateList() {
 
   async function handleQuickConvert(est) {
     if (!window.confirm(`Convert Quotation #${formatBillNumber(est.bill_number)} to an Estimate? Stock will be deducted.`)) return
-    const deliveryName = await askDeliveryName(activePlatform, est.client_id)
+    const deliveryName = await askDeliveryName(activePlatform, est.client_id, est.site_name)
     setConvertingId(est.id)
     try {
       const { data: items } = await supabase.from('estimate_items').select('*').eq('estimate_id', est.id).order('serial_number')
@@ -195,9 +195,12 @@ export default function EstimateList() {
         }
       }
 
+      // The estimate is dated the day it is converted (shown on the bill and in the Statement).
+      const convertDate = todayIST()
       const { error } = await supabase.from('estimates').update({
         type: 'ESTIMATE',
         client_id: finalClientId,
+        bill_date: convertDate,
         updated_at: new Date().toISOString()
       }).eq('id', est.id).eq('platform', activePlatform)
 
@@ -217,7 +220,7 @@ export default function EstimateList() {
             rate: Number(it.rate) || 0,
             amount: Number(it.amount) || 0,
             bill_number: est.bill_number,
-            bill_date: est.bill_date
+            bill_date: convertDate
           };
         }).filter(r => r.quantity > 0 || r.amount > 0);
 

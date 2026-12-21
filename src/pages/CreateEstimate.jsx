@@ -123,6 +123,13 @@ export default function CreateEstimate() {
   const [receivedBySuggestions, setReceivedBySuggestions] = useState([])
   const [preparedBy, setPreparedBy] = useState(alias || '')
   const [siteName, setSiteName] = useState('')
+  // "Delivered To" follows the site name until the user types their own name.
+  const lastAutoReceivedByRef = useRef('')
+  useEffect(() => {
+    const site = (siteName || '').trim().toUpperCase()
+    setReceivedBy(prev => (!prev || prev === lastAutoReceivedByRef.current) ? site : prev)
+    lastAutoReceivedByRef.current = site
+  }, [siteName])
   const [items, setItems, undoItems, redoItems, resetItems, canUndo, canRedo] = useHistory([])
   const [originalItems, setOriginalItems] = useState([])
   const [gstPercent, setGstPercent] = useState('')

@@ -94,6 +94,21 @@ test('a bill longer than two sheets', () => {
   assert.equal(sheets[2].lines[0].contd, true)
 })
 
+test('a continued bill repeats its delivery name at the top of the next sheet', () => {
+  const b = bill('2026-01-01', 1, Array(30).fill(10))
+  const d = setup([b], [], { e1: 'SITE A' })
+  const sheets = computeBook({ ...d, anchor: fromStart(d.rows) })
+  checkInvariants(sheets, d.closing)
+  const s2 = sheets[1].lines
+  assert.equal(s2[0].type, 'NAME')
+  assert.equal(s2[0].label, 'SITE A')
+  assert.equal(s2[0].contd, true)
+  assert.equal(s2[1].type, 'ITEM')
+  assert.equal(s2[1].srNo, 23) // sheet 1: name + items 1..22 + running Total
+  assert.equal(s2[1].contd, undefined)
+  assert.equal(s2[s2.length - 1].balance, 300)
+})
+
 test('payment that would land on the last line gets a running Total instead', () => {
   // bill with 22 items: lines 2..24 (22 items + Total) -> next line is slot 25
   const b = bill('2026-01-01', 1, Array(22).fill(10))

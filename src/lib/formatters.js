@@ -14,3 +14,9 @@ export function formatBillNumber(num) {
   }
   return num;
 }
+
+// Today's date in India time, as dd-mm-yyyy (the format bills store in bill_date).
+export function todayIST() {
+  const ist = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }))
+  return `${String(ist.getDate()).padStart(2, '0')}-${String(ist.getMonth() + 1).padStart(2, '0')}-${ist.getFullYear()}`
+}

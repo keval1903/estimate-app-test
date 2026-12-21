@@ -43,8 +43,9 @@ function lineLabel(l) {
  */
 export default function BookSheet({ client, sheet, locked, receivedBy = {}, nameSuggestions = [], onOpenBill, onSaveReceivedBy, onEditPayment }) {
   const [editingName, setEditingName] = useState(null)
-  const cell = { border: '1px solid #000', padding: '3px 6px', fontSize: 13, verticalAlign: 'top' }
-  const num = { ...cell, textAlign: 'right', whiteSpace: 'nowrap' }
+  // Small text, one line per row, so a whole 25-line sheet fits on a phone screen (scroll sideways for long names).
+  const cell = { border: '1px solid #000', padding: '2px 5px', fontSize: 11, lineHeight: 1.3, verticalAlign: 'top', whiteSpace: 'nowrap' }
+  const num = { ...cell, textAlign: 'right' }
   const totalRow = { background: '#f8fafc', fontWeight: 700 }
   const code = client.party_code || ''
   const dated = sheet.lines.filter(l => l.date)
@@ -88,7 +89,7 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
               <>
                 {l.label}
                 {canEditName && (
-                  <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 8, padding: '0 6px' }}
+                  <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 6, padding: '0 4px', fontSize: 11, lineHeight: 1.2, minHeight: 0 }}
                     title="Edit delivery name" onClick={() => setEditingName(l.ref)}>✎</button>
                 )}
               </>
@@ -109,17 +110,17 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
         <td style={{ ...cell, ...(l.type === 'DELETED_BILL' || l.isDeleted ? { color: '#991b1b' } : {}), ...(l.type === 'CORRECTION' ? { fontStyle: 'italic' } : {}) }}>
           {lineLabel(l)}
           {onEditPayment && !locked && (l.type === 'PAYMENT' || l.type === 'MANUAL_DEBIT') && (
-            <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 8, padding: '0 6px' }}
+            <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 6, padding: '0 4px', fontSize: 11, lineHeight: 1.2, minHeight: 0 }}
               title="Edit payment" onClick={e => { e.stopPropagation(); onEditPayment(l.ref) }}>✎</button>
           )}
           {addName && (
             editingName === l.ref ? (
-              <div className="no-export" style={{ marginTop: 4 }}>
+              <div className="no-export" style={{ marginTop: 4, whiteSpace: 'normal' }}>
                 <NameEditor initial="" suggestions={nameSuggestions}
                   onSave={v => onSaveReceivedBy(l.ref, v)} onCancel={() => setEditingName(null)} />
               </div>
             ) : (
-              <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 8, padding: '0 4px', fontSize: 11, color: '#94a3b8' }}
+              <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 6, padding: '0 4px', fontSize: 10, lineHeight: 1.2, minHeight: 0, color: '#94a3b8' }}
                 onClick={e => { e.stopPropagation(); setEditingName(l.ref) }}>+ delivery name</button>
             )
           )}
@@ -132,12 +133,12 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
   })
 
   return (
-    <div style={{ background: 'white', border: '1px solid #000', padding: 12, overflowX: 'auto' }}>
+    <div style={{ background: 'white', border: '1px solid #000', padding: 8, overflowX: 'auto' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-        <div style={{ fontWeight: 700, fontSize: 16 }}>
+        <div style={{ fontWeight: 700, fontSize: 14 }}>
           {client.name}{code ? ` (${code})` : ''}
         </div>
-        <div style={{ fontSize: 13, textAlign: 'right' }}>
+        <div style={{ fontSize: 12, textAlign: 'right' }}>
           <strong>Sheet No. {sheetLabel(code, sheet.sheetNo)}</strong>
           {locked && <span className="no-export" style={{ marginLeft: 6, fontSize: 11, color: '#64748b' }}>🔒 Locked</span>}
           {firstDate && (

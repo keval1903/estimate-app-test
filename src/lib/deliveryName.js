@@ -6,8 +6,9 @@ import { supabase } from './supabase'
 
 // Ask for the delivery person's name. Returns the name (uppercase), '' for none,
 // or null if the user pressed Cancel (treat as "skip", not as cancelling the conversion).
-export async function askDeliveryName() {
-  const answer = window.prompt('Delivered To (person taking delivery) – optional.\nShown only on the ledger sheet.', '')
+// `defaultName` (the bill's site name) is pre-filled so it can be kept or edited.
+export async function askDeliveryName(_platform, _clientId, defaultName = '') {
+  const answer = window.prompt('Delivered To (person taking delivery) – optional.\nShown only on the ledger sheet.', (defaultName || '').trim().toUpperCase())
   if (answer === null) return null
   return answer.trim().toUpperCase()
 }

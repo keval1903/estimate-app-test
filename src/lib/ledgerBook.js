@@ -59,6 +59,7 @@ function itemLine(it) {
 export function rowLines(row, itemsById = {}, receivedBy = {}) {
   const key = rowKey(row)
   const base = { rowKey: key, ref: row.ref || null, date: normalizeDateString(row.date), kind: row.kind }
+  if (row.kind === 'BILL' && receivedBy[row.ref]) base.deliveryName = receivedBy[row.ref]
   const out = []
   const debit = num(row.debit)
   const credit = num(row.credit)
@@ -223,6 +224,11 @@ export function paginate(lines, { openingBalance, firstSheetNo, startCursor, lin
       sheet.lines.push({ rowKey: l.rowKey, ref: l.ref, date: '', kind: l.kind, type: 'TOTAL', running: true, synthetic: true, amount: 0, balance: bal })
       close(true)
       continue
+    }
+    // A bill continued at the top of a new sheet: repeat its delivery / site name first.
+    if (sheet.lines.length === 0 && l.part > 0 && !l.synthetic && l.deliveryName) {
+      sheet.lines.push({ rowKey: l.rowKey, ref: l.ref, date: l.date, kind: l.kind, type: 'NAME', label: l.deliveryName, amount: 0, part: 0, synthetic: true, repeated: true, contd: true, balance: bal })
+      lastRowOnSheet = l.rowKey
     }
     const placed = { ...l }
     delete placed.rowLineCount
