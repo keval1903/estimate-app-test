@@ -359,7 +359,7 @@ export default function EstimateView() {
   }
 
   async function handleConvertToEstimate() {
-    if (!window.confirm('Convert this Quotation to an Estimate? Stock will be deducted.')) return
+    if (!window.confirm('Mark this Quotation as Dispatched? It becomes an Estimate and stock will be deducted.')) return
     const deliveryName = await askDeliveryName(activePlatform, estimate?.client_id, estimate?.site_name)
     setConverting(true)
     try {
@@ -443,7 +443,7 @@ export default function EstimateView() {
       }
 
       await saveDeliveryName(activePlatform, id, deliveryName)
-      showToast('Converted to Estimate & Stock Deducted ✓')
+      showToast('Dispatched: converted to Estimate & stock deducted ✓')
 
       // Reload the page to ensure all balances and references are fetched correctly
       setTimeout(() => {
@@ -581,7 +581,7 @@ export default function EstimateView() {
         {estimate.type === 'QUOTATION' && (
           <button className="btn btn-warning btn-sm"
             onClick={handleConvertToEstimate} disabled={converting}>
-            {converting ? 'Converting...' : '⚡ Convert to Estimate'}
+            {converting ? 'Dispatching...' : '⚡ Dispatched'}
           </button>
         )}
         {estimate.type === 'ESTIMATE' && role === 'ADMIN' && (

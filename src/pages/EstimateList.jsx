@@ -151,7 +151,7 @@ export default function EstimateList() {
   }
 
   async function handleQuickConvert(est) {
-    if (!window.confirm(`Convert Quotation #${formatBillNumber(est.bill_number)} to an Estimate? Stock will be deducted.`)) return
+    if (!window.confirm(`Mark Quotation #${formatBillNumber(est.bill_number)} as Dispatched? It becomes an Estimate and stock will be deducted.`)) return
     const deliveryName = await askDeliveryName(activePlatform, est.client_id, est.site_name)
     setConvertingId(est.id)
     try {
@@ -231,7 +231,7 @@ export default function EstimateList() {
       }
 
       await saveDeliveryName(activePlatform, est.id, deliveryName)
-      showToast('Converted to Estimate & Stock Deducted ✓')
+      showToast('Dispatched: converted to Estimate & stock deducted ✓')
       fetchEstimates()
     } catch (e) {
       showToast('Conversion failed: ' + e.message, 'error')
@@ -462,7 +462,7 @@ export default function EstimateList() {
                             e.stopPropagation();
                             handleQuickConvert(est);
                           }}>
-                          {convertingId === est.id ? '🔄...' : '🔄 Estimate'}
+                          {convertingId === est.id ? '🔄...' : '🔄 Dispatched'}
                         </button>
                       ) : (
                         <button className="btn btn-secondary btn-sm"
