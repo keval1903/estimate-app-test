@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { downloadExcelBackup } from '../lib/excelBackup'
+import SosWipeButton from '../components/SosWipeButton.jsx'
 import { syncOfflineCache } from '../lib/offlineStorage'
 
 export default function Home() {
@@ -257,6 +258,8 @@ export default function Home() {
                 <div className="home-btn-sub">Add staff accounts and manage roles</div>
               </div>
             </button>
+
+            <SosWipeButton />
           </>
         )}
       </div>
