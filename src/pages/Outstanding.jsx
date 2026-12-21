@@ -119,6 +119,9 @@ export default function Outstanding() {
 
   const ledgerTotal = ledger.reduce((s, c) => s + c.balance, 0)
   const shortTotal = shortGroups.reduce((s, g) => s + g.total, 0)
+  // Grand total: all ledger balances + every unpaid Short term bill (ignores the date filter).
+  const shortAllTotal = shortBills.reduce((s, b) => s + (Number(b.grand_total) || 0), 0)
+  const grandTotal = Math.round((ledgerTotal + shortAllTotal) * 100) / 100
 
   async function markPaid(bill) {
     if (!window.confirm(`Mark Estimate #${formatBillNumber(bill.bill_number)} (₹${money(bill.grand_total)}) as paid?`)) return
@@ -147,6 +150,15 @@ export default function Outstanding() {
       </div>
 
       <div className="page" style={{ padding: 16 }}>
+        {!loading && !error && (
+          <div style={{ ...box, marginBottom: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Total outstanding</div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Ledger ₹{money(ledgerTotal)} + Short term ₹{money(shortAllTotal)}</div>
+            </div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: '#b91c1c', whiteSpace: 'nowrap' }}>₹{money(grandTotal)}</div>
+          </div>
+        )}
         <div style={{ display: 'flex', gap: 6, marginBottom: 4 }}>
           {[['LEDGER', 'Ledger', ledgerTotal], ['SHORT', 'Short term', shortTotal]].map(([val, label, total]) => (
             <button key={val} type="button" onClick={() => setTab(val)}
