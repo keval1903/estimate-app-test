@@ -5,6 +5,18 @@ import { supabase } from '../lib/supabase'
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { useAuth } from '../context/AuthContext'
 
+// All rows of a query, 1000 at a time.
+async function fetchAllRows(build) {
+  const out = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await build().range(from, from + 999)
+    if (error) throw error
+    out.push(...(data || []))
+    if (!data || data.length < 1000) break
+  }
+  return out
+}
+
 export default function Clients() {
   const { role } = useAuth()
   const navigate = useNavigate()
@@ -102,10 +114,13 @@ export default function Clients() {
   async function loadClients() {
     setLoading(true)
     try {
-      const { data: clientData } = await supabase.from('clients').select('*').eq('platform', activePlatform).eq('maintain_ledger', true).order('name')
-      const { data: estData } = await supabase.from('estimates').select('client_id, client_name, grand_total, type, is_archived').eq('platform', activePlatform).in('type', ['ESTIMATE', 'DELETED_ESTIMATE', 'RETURN', 'DELETED_RETURN'])
-      const { data: payData } = await supabase.from('payments').select('client_id, amount, is_archived').eq('platform', activePlatform)
-      const { data: siteNamesData } = await supabase.from('client_sites').select('client_name').eq('platform', activePlatform).is('client_id', null)
+      // Every row (paged: one request returns at most 1000), so balances count all bills and payments.
+      const [clientData, estData, payData, siteNamesData] = await Promise.all([
+        fetchAllRows(() => supabase.from('clients').select('*').eq('platform', activePlatform).eq('maintain_ledger', true).order('name').order('id')),
+        fetchAllRows(() => supabase.from('estimates').select('client_id, client_name, grand_total, type, is_archived').eq('platform', activePlatform).in('type', ['ESTIMATE', 'DELETED_ESTIMATE', 'RETURN', 'DELETED_RETURN']).order('id')),
+        fetchAllRows(() => supabase.from('payments').select('client_id, amount, is_archived').eq('platform', activePlatform).order('id')),
+        fetchAllRows(() => supabase.from('client_sites').select('client_name').eq('platform', activePlatform).is('client_id', null).order('id'))
+      ])
 
       const unlinkedSet = new Set()
       if (estData) {

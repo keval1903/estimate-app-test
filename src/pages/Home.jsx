@@ -176,6 +176,14 @@ export default function Home() {
           </div>
         </button>
 
+        <button className="home-btn" onClick={() => navigate(`/${activePlatform}/outstanding`)}>
+          <div className="home-btn-icon" style={{ background: '#fee2e2' }}>💰</div>
+          <div>
+            <div className="home-btn-text">OUTSTANDING</div>
+            <div className="home-btn-sub">Amounts due from Ledger and Short term clients</div>
+          </div>
+        </button>
+
         <button className="home-btn" onClick={() => navigate(`/${activePlatform}/stock-report?tab=reorder`)}>
           <div className="home-btn-icon" style={{ background: '#fee2e2' }}>⚠️</div>
           <div>

@@ -402,6 +402,12 @@ export default function CreateEstimate() {
 
   // ── Clients Data ──
   const [allClients, setAllClients] = useState([])
+  const [allClientsLoaded, setAllClientsLoaded] = useState(false)
+  // Client category (grouping only for now): which clients the Client Name dropdown shows.
+  // LEDGER = clients with maintain_ledger; the rest are IMMEDIATE unless moved to SHORT_TERM.
+  const [clientCategory, setClientCategory] = useState('IMMEDIATE')
+  const categoryInitRef = useRef(false)
+  const savedCategoryNamesRef = useRef(new Set()) // names that have a client_categories row
 
   // ── Form State ──autocomplete
   const [clientSuggestions, setClientSuggestions] = useState([])
@@ -586,20 +592,37 @@ export default function CreateEstimate() {
 
     // Load clients for autocomplete
     async function loadClientNames() {
-      const { data: cData } = await supabase.from('clients').select('id, name, mobile, client_type').eq('platform', activePlatform)
-      const { data: eData } = await supabase.from('estimates').select('client_name, client_mobile').eq('platform', activePlatform)
+      const { data: cData } = await supabase.from('clients').select('id, name, mobile, client_type, maintain_ledger').eq('platform', activePlatform)
+      // Every bill's client name (paged: one request returns at most 1000 rows).
+      const eData = []
+      for (let from = 0; ; from += 1000) {
+        const { data: page, error: pErr } = await supabase.from('estimates').select('client_name, client_mobile')
+          .eq('platform', activePlatform).order('id').range(from, from + 999)
+        if (pErr || !page) break
+        eData.push(...page)
+        if (page.length < 1000) break
+      }
+      // Short term / Immediate names (table from 24_client_category.sql; ignored if not there yet).
+      const catByName = new Map()
+      const { data: catData, error: catErr } = await supabase.from('client_categories').select('name, category').eq('platform', activePlatform)
+      if (!catErr) for (const c of catData || []) if (c.name) catByName.set(c.name.trim().toUpperCase(), c.category)
+      savedCategoryNamesRef.current = new Set(catByName.keys())
       const cmap = new Map()
       if (cData) cData.forEach(c => {
-        if (c.name) cmap.set(c.name.trim().toUpperCase(), { id: c.id, mobile: c.mobile || '', type: c.client_type || 'GREEN' })
+        if (c.name) cmap.set(c.name.trim().toUpperCase(), { id: c.id, mobile: c.mobile || '', type: c.client_type || 'GREEN', ledger: c.maintain_ledger !== false })
       })
-      if (eData) eData.forEach(e => {
+      eData.forEach(e => {
         if (e.client_name) {
           const n = e.client_name.trim().toUpperCase()
-          if (!cmap.has(n)) cmap.set(n, { id: null, mobile: e.client_mobile || '', type: 'GREEN' })
+          if (!cmap.has(n)) cmap.set(n, { id: null, mobile: e.client_mobile || '', type: 'GREEN', ledger: false })
         }
       })
-      const merged = Array.from(cmap.entries()).map(([name, val]) => ({ name, id: val.id, mobile: val.mobile, type: val.type })).sort((a, b) => a.name.localeCompare(b.name))
+      const merged = Array.from(cmap.entries()).map(([name, val]) => ({
+        name, id: val.id, mobile: val.mobile, type: val.type,
+        category: val.ledger ? 'LEDGER' : (catByName.get(name) === 'SHORT_TERM' ? 'SHORT_TERM' : 'IMMEDIATE')
+      })).sort((a, b) => a.name.localeCompare(b.name))
       setAllClients(merged)
+      setAllClientsLoaded(true)
     }
     loadClientNames()
   }, [id])
@@ -750,6 +773,40 @@ export default function CreateEstimate() {
     return () => { cancelled = true; clearTimeout(t) }
   }, [clientName, allClients, activePlatform])
 
+  // An existing bill or restored draft starts in its client's current category.
+  useEffect(() => {
+    if (categoryInitRef.current || loading || !allClientsLoaded) return
+    categoryInitRef.current = true
+    const n = clientName.trim().toUpperCase()
+    const found = n ? allClients.find(c => c.name === n) : null
+    if (found) setClientCategory(found.category)
+  }, [loading, allClientsLoaded, allClients, clientName])
+
+  // Category of the typed client name, or null for a new name.
+  function categoryOfName(name) {
+    const n = (name || '').trim().toUpperCase()
+    return allClients.find(c => c.name === n)?.category || null
+  }
+
+  // Save the category on the bill, and remember a non-ledger name's category, AFTER the bill
+  // is saved (like Delivered To). A failure here never undoes or blocks the bill.
+  async function saveCategoryAfterBill(estimateId) {
+    if (!estimateId) return
+    const name = clientName.trim().toUpperCase()
+    try {
+      const { error } = await supabase.from('estimates')
+        .update({ client_category: clientCategory }).eq('id', estimateId).eq('platform', activePlatform)
+      if (error) throw error
+      if (clientCategory !== 'LEDGER' && name && (clientCategory === 'SHORT_TERM' || savedCategoryNamesRef.current.has(name))) {
+        const { error: cErr } = await supabase.from('client_categories')
+          .upsert({ platform: activePlatform, name, category: clientCategory, updated_at: new Date().toISOString() }, { onConflict: 'platform,name' })
+        if (cErr) throw cErr
+      }
+    } catch (e) {
+      console.error('Client category save failed:', e)
+    }
+  }
+
   // Save "Delivered To" as a separate small update AFTER the bill is saved.
   // A failure here never undoes or blocks the bill.
   async function saveReceivedByAfterBill(estimateId) {
@@ -780,6 +837,7 @@ export default function CreateEstimate() {
     const smartTerms = qRaw.match(/[a-z]+|[0-9]+/g) || []
 
     const results = allClients.filter(c => {
+      if (c.category !== clientCategory) return false
       const cName = c.name.toLowerCase()
       const matchesAllTerms = searchTerms.every(term => cName.includes(term))
       const matchesSmartTerms = smartTerms.length > 0 && smartTerms.every(term => cName.includes(term))
@@ -790,7 +848,7 @@ export default function CreateEstimate() {
     })
     setClientSuggestions(rankByMatch(results, qRaw, c => c.name).slice(0, 8))
     setClientSuggestionIdx(-1)
-  }, [clientName, allClients])
+  }, [clientName, allClients, clientCategory])
 
   // ── Site search ──
   useEffect(() => {
@@ -1268,6 +1326,15 @@ export default function CreateEstimate() {
   // ── Generate / Save Estimate ──
   async function handleGenerate() {
     if (!clientName.trim()) { showToast('Enter a Client Name (mandatory)', 'error'); return }
+    {
+      const nameCat = categoryOfName(clientName)
+      if (clientCategory === 'LEDGER' && nameCat !== 'LEDGER') {
+        showToast('Pick an existing Ledger client from the list. New ledger clients are added in Clients & Ledger.', 'error', 5000); return
+      }
+      if (clientCategory !== 'LEDGER' && nameCat === 'LEDGER') {
+        showToast(`${clientName.trim().toUpperCase()} is a Ledger client. Choose Client Category: Ledger.`, 'error', 5000); return
+      }
+    }
     if (!preparedBy.trim()) { showToast('Enter Prepared By name (mandatory)', 'error'); return }
     if (items.length === 0) { showToast('Add at least one product', 'error'); return }
     setSaving(true)
@@ -1438,6 +1505,7 @@ export default function CreateEstimate() {
         localStorage.removeItem(draftKey) // clear draft on success
         showToast(`${docType === 'QUOTATION' ? 'Quotation' : 'Estimate'} updated ✓`)
         await saveReceivedByAfterBill(id)
+        await saveCategoryAfterBill(id)
         navigate(`/${activePlatform}/estimate/view/${id}`)
 
       } else {
@@ -1504,6 +1572,7 @@ export default function CreateEstimate() {
             localStorage.removeItem(draftKey) 
             showToast(`${docType === 'QUOTATION' ? 'Quotation' : 'Estimate'} created from Enquiry ✓`)
             await saveReceivedByAfterBill(estResult?.estimate_id)
+            await saveCategoryAfterBill(estResult?.estimate_id)
             navigate(`/${activePlatform}/estimate/view/${estResult.estimate_id}`)
             return;
         }
@@ -1637,6 +1706,7 @@ export default function CreateEstimate() {
         localStorage.removeItem(draftKey) // clear draft on success
         showToast(`${docType === 'QUOTATION' ? 'Quotation' : docType === 'RETURN' ? 'Sales Return' : 'Estimate'} saved ✓`)
         await saveReceivedByAfterBill(est.id)
+        await saveCategoryAfterBill(est.id)
         navigate(`/${activePlatform}/estimate/view/${est.id}`)
       }
     } catch (err) {
@@ -1758,6 +1828,20 @@ export default function CreateEstimate() {
             </div>
           </div>
 
+          <div className="field">
+            <label>Client Category</label>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {[['LEDGER', 'Ledger'], ['IMMEDIATE', 'Immediate'], ['SHORT_TERM', 'Short term']].map(([val, label]) => (
+                <button key={val} type="button"
+                  className={`btn btn-sm ${clientCategory === val ? 'btn-primary' : 'btn-ghost'}`}
+                  style={clientCategory === val ? {} : { border: '1px solid var(--border, #cbd5e1)' }}
+                  onClick={() => { setClientCategory(val); setShowClientSuggestions(false) }}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="field-row">
             <div className="field">
               <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1785,7 +1869,7 @@ export default function CreateEstimate() {
                   onKeyDown={handleClientKeyDown}
                   onFocus={() => clientName && setShowClientSuggestions(clientSuggestions.length > 0)}
                   onBlur={() => setTimeout(() => setShowClientSuggestions(false), 200)}
-                  placeholder="Client name (mandatory)"
+                  placeholder={clientCategory === 'LEDGER' ? 'Pick a ledger client (mandatory)' : 'Client name (mandatory)'}
                   style={{ textTransform: 'uppercase' }}
                 />
                 {showClientSuggestions && (
