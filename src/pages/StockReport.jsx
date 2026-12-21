@@ -4,6 +4,7 @@ import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../hooks/useToast.jsx'
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
+import { parseDate } from '../lib/statementCalc'
 
 export default function StockReport() {
   const navigate = useNavigate()
@@ -49,11 +50,11 @@ export default function StockReport() {
         return allData
       }
 
-      const prods = await fetchAll('products', '*', q => q.order('product_name').eq(`in_${activePlatform}`, true))
+      const prods = await fetchAll('products', '*', q => q.order('product_name').order('id').eq(`in_${activePlatform}`, true))
       
-      const hist = await fetchAll('stock_history', '*, products(product_name, unit, calculation_type), estimates(bill_number, site_name, type)', q => q.order('created_at', { ascending: false }).eq('platform', activePlatform))
+      const hist = await fetchAll('stock_history', '*, products(product_name, unit, calculation_type), estimates(bill_number, site_name, type)', q => q.order('created_at', { ascending: false }).order('id').eq('platform', activePlatform))
       
-      const sales = await fetchAll('estimate_items', 'product_id, quantity, nos, calculation_type_snapshot, estimates!inner(created_at, type)', q => q.eq('estimates.type', 'ESTIMATE').eq('estimates.platform', activePlatform))
+      const sales = await fetchAll('estimate_items', 'product_id, quantity, nos, calculation_type_snapshot, estimates!inner(created_at, bill_date, type)', q => q.eq('estimates.type', 'ESTIMATE').eq('estimates.platform', activePlatform).order('id'))
 
       setProducts(prods || [])
       setHistory(hist || [])
@@ -178,7 +179,12 @@ export default function StockReport() {
   }
 
   // Filter sales by date range
-  const dateFilteredSales = salesItems.filter(s => isWithinDateRange(s.estimates?.created_at))
+  // A sale counts on its bill date (for a converted quotation: the day it was converted).
+  const saleDate = s => {
+    const d = parseDate(s.estimates?.bill_date)
+    return d.getTime() ? d.toISOString() : s.estimates?.created_at
+  }
+  const dateFilteredSales = salesItems.filter(s => isWithinDateRange(saleDate(s)))
 
   for (const s of dateFilteredSales) {
     if (productStats[s.product_id]) {

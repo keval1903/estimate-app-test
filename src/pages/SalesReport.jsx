@@ -37,19 +37,29 @@ export default function SalesReport() {
 
   useEffect(() => {
     fetchData()
-  }, [])
+  }, [activePlatform]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function fetchData() {
     setLoading(true)
-    const { data: purchases, error } = await supabase
-      .from('client_purchases')
-      .select(`
-        *,
-        clients!inner(name),
+    // Every row, 1000 at a time (one request returns at most 1000).
+    const purchases = []
+    let error = null
+    for (let from = 0; ; from += 1000) {
+      const { data: page, error: pErr } = await supabase
+        .from('client_purchases')
+        .select(`
+          *,
+          clients!inner(name),
           products(product_group)
         `)
         .eq('platform', activePlatform)
-      .order('created_at', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('id')
+        .range(from, from + 999)
+      if (pErr) { error = pErr; break }
+      purchases.push(...(page || []))
+      if (!page || page.length < 1000) break
+    }
 
     if (error) {
       showToast('Failed to load sales data: ' + error.message, 'error')
