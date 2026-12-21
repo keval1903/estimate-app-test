@@ -7,7 +7,9 @@ import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 export default function Catalogue() {
   const navigate = useNavigate()
   const { activePlatform } = usePlatform()
-  const [activeTab, setActiveTab] = useState('Lent') // 'Lent' or 'Returned'
+  const [activeTab, setActiveTab] = useState('Lent') // 'Lent', 'Permanent' or 'Returned'
+  const [selectedId, setSelectedId] = useState(null) // Edit / Delete show only for the selected entry
+  const [editData, setEditData] = useState(null)     // entry being edited (copy), or null
   const [items, setItems] = useState([])
   const [inventoryList, setInventoryList] = useState([])
   const [loading, setLoading] = useState(true)
@@ -36,10 +38,13 @@ export default function Catalogue() {
       if (e.key === 'Escape' && showForm) {
         setShowForm(false)
       }
+      if (e.key === 'Escape' && editData) {
+        setEditData(null)
+      }
     }
     document.addEventListener('keydown', handleGlobalKeyDown)
     return () => document.removeEventListener('keydown', handleGlobalKeyDown)
-  }, [showForm])
+  }, [showForm, editData])
 
   async function fetchData() {
     setLoading(true)
@@ -53,7 +58,10 @@ export default function Catalogue() {
         .order('lent_date', { ascending: false })
 
       if (catError) throw catError
-      setItems(catData || [])
+      // Lent and Permanent are both "not returned"; entry_type tells them apart (missing = Lent).
+      const typeOf = row => (row.entry_type === 'PERMANENT' ? 'Permanent' : 'Lent')
+      setItems((catData || []).filter(row => activeTab === 'Returned' || typeOf(row) === activeTab))
+      setSelectedId(null)
 
       // Fetch inventory list for suggestions from both tables
       const { data: invData } = await supabase
@@ -94,7 +102,8 @@ export default function Catalogue() {
           platform: activePlatform,
         quantity: item.quantity,
         advance_amount: item.advance_amount,
-        remark: item.remark
+        remark: item.remark,
+        ...(activeTab === 'Permanent' ? { entry_type: 'PERMANENT' } : {})
       }))
 
       // Insert into catalogue
@@ -184,6 +193,37 @@ export default function Catalogue() {
     }
   }
 
+  async function handleEditSave(e) {
+    e.preventDefault()
+    const d = editData
+    try {
+      const { error } = await supabase
+        .from('catalogue')
+        .update({
+          lent_date: d.lent_date,
+          client_name: d.client_name,
+          location: d.location,
+          mobile: d.mobile,
+          inventory_item: d.inventory_item,
+          quantity: d.quantity,
+          advance_amount: d.advance_amount,
+          remark: d.remark,
+          ...(d.is_returned ? { return_date: d.return_date || null } : {}),
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', d.id).eq('platform', activePlatform)
+      if (error) throw error
+      if (d.inventory_item && d.inventory_item.trim()) {
+        await supabase.from('catalogue_items').upsert([{ item_name: d.inventory_item.trim() }], { onConflict: 'item_name' })
+      }
+      setEditData(null)
+      fetchData()
+    } catch (error) {
+      console.error('Error editing item:', error)
+      alert('Error saving changes')
+    }
+  }
+
   const filteredItems = rankByMatch(items.filter(item => {
     if (!searchTerm.trim()) return true
     const val = item[searchBy] ? item[searchBy].toString() : ''
@@ -215,6 +255,12 @@ export default function Catalogue() {
             onClick={() => setActiveTab('Lent')}
           >
             Lent
+          </button>
+          <button
+            className={`btn ${activeTab === 'Permanent' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => setActiveTab('Permanent')}
+          >
+            Permanent
           </button>
           <button
             className={`btn ${activeTab === 'Returned' ? 'btn-primary' : 'btn-ghost'}`}
@@ -254,7 +300,7 @@ export default function Catalogue() {
             display: 'flex', alignItems: 'center', justifyContent: 'center'
           }}>
             <div style={{ background: 'white', padding: '2rem', borderRadius: 8, width: '100%', maxWidth: 500, maxHeight: '90vh', overflowY: 'auto' }}>
-              <h3 style={{ marginTop: 0, marginBottom: '1rem' }}>Add Lent Item</h3>
+              <h3 style={{ marginTop: 0, marginBottom: '1rem' }}>{activeTab === 'Permanent' ? 'Add Permanent Item' : 'Add Lent Item'}</h3>
               <form onSubmit={handleAddSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                 <div className="field">
                   <label>Date</label>
@@ -277,7 +323,7 @@ export default function Catalogue() {
                     value={formData.location} onChange={e => setFormData({ ...formData, location: e.target.value })} />
                 </div>
                 <div style={{ padding: '1rem', background: '#f8fafc', borderRadius: 6, border: '1px solid #e2e8f0' }}>
-                  <h4 style={{ marginTop: 0, marginBottom: '1rem' }}>Items to Lend</h4>
+                  <h4 style={{ marginTop: 0, marginBottom: '1rem' }}>{activeTab === 'Permanent' ? 'Items Given' : 'Items to Lend'}</h4>
 
                   {formData.items.map((item, idx) => (
                     <div key={idx} style={{ paddingBottom: '1rem', marginBottom: '1rem', borderBottom: idx < formData.items.length - 1 ? '1px dashed #cbd5e1' : 'none' }}>
@@ -378,6 +424,77 @@ export default function Catalogue() {
           </div>
         )}
 
+        {/* Edit Modal (one entry) */}
+        {editData && (
+          <div style={{
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            background: 'rgba(0,0,0,0.5)', zIndex: 100,
+            display: 'flex', alignItems: 'center', justifyContent: 'center'
+          }}>
+            <div style={{ background: 'white', padding: '2rem', borderRadius: 8, width: '100%', maxWidth: 500, maxHeight: '90vh', overflowY: 'auto' }}>
+              <h3 style={{ marginTop: 0, marginBottom: '1rem' }}>Edit Entry</h3>
+              <form onSubmit={handleEditSave} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <div className="field">
+                  <label>Date</label>
+                  <input type="date" required value={editData.lent_date || ''}
+                    onChange={e => setEditData({ ...editData, lent_date: e.target.value })} />
+                </div>
+                <div className="field">
+                  <label>Client Name</label>
+                  <input type="text" required value={editData.client_name || ''}
+                    onChange={e => setEditData({ ...editData, client_name: e.target.value })} />
+                </div>
+                <div className="field">
+                  <label>Mobile</label>
+                  <input type="text" value={editData.mobile}
+                    onChange={e => setEditData({ ...editData, mobile: e.target.value })} />
+                </div>
+                <div className="field">
+                  <label>Location</label>
+                  <input type="text" value={editData.location}
+                    onChange={e => setEditData({ ...editData, location: e.target.value })} />
+                </div>
+                <div className="field">
+                  <label>Inventory Item</label>
+                  <input type="text" required list="catalogue-edit-items" value={editData.inventory_item || ''}
+                    onChange={e => setEditData({ ...editData, inventory_item: e.target.value })} />
+                  <datalist id="catalogue-edit-items">
+                    {inventoryList.map(inv => <option key={inv.item_name} value={inv.item_name} />)}
+                  </datalist>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>Quantity</label>
+                    <input type="number" required min="1" step="any" value={editData.quantity ?? ''}
+                      onChange={e => setEditData({ ...editData, quantity: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label>Advance (₹)</label>
+                    <input type="number" min="0" step="any" value={editData.advance_amount ?? ''}
+                      onChange={e => setEditData({ ...editData, advance_amount: e.target.value })} />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>Remark</label>
+                  <input type="text" value={editData.remark}
+                    onChange={e => setEditData({ ...editData, remark: e.target.value })} />
+                </div>
+                {editData.is_returned && (
+                  <div className="field">
+                    <label>Return Date</label>
+                    <input type="date" value={editData.return_date || ''}
+                      onChange={e => setEditData({ ...editData, return_date: e.target.value })} />
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: '1rem', marginTop: '1rem', justifyContent: 'flex-end' }}>
+                  <button type="button" className="btn btn-ghost" onClick={() => setEditData(null)}>Cancel</button>
+                  <button type="submit" className="btn btn-primary">Save</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
         {/* Table */}
         <div style={{ overflowX: 'auto', flex: 1 }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1000 }}>
@@ -402,7 +519,9 @@ export default function Catalogue() {
                 <tr><td colSpan={10} style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No items found</td></tr>
               ) : (
                 filteredItems.map(item => (
-                  <tr key={item.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                  <tr key={item.id}
+                    onClick={() => setSelectedId(id => (id === item.id ? null : item.id))}
+                    style={{ borderBottom: '1px solid #e2e8f0', cursor: 'pointer', background: selectedId === item.id ? '#eff6ff' : undefined, outline: selectedId === item.id ? '2px solid #93c5fd' : undefined }}>
                     <td style={{ padding: '12px 8px', whiteSpace: 'nowrap' }}>{item.lent_date}</td>
                     <td style={{ padding: '12px 8px' }}>{item.client_name}</td>
                     <td style={{ padding: '12px 8px' }}>{item.location}</td>
@@ -419,18 +538,29 @@ export default function Catalogue() {
                         <button
                           className="btn btn-primary"
                           style={{ padding: '0.25rem 0.5rem', fontSize: '0.875rem' }}
-                          onClick={() => handleReturn(item.id)}
+                          onClick={e => { e.stopPropagation(); handleReturn(item.id) }}
                         >
                           Return
                         </button>
                       )}
-                      <button
-                        className="btn btn-ghost"
-                        style={{ padding: '0.25rem 0.5rem', fontSize: '0.875rem', color: '#ef4444' }}
-                        onClick={() => handleDelete(item.id)}
-                      >
-                        Delete
-                      </button>
+                      {selectedId === item.id && (
+                        <>
+                          <button
+                            className="btn btn-ghost"
+                            style={{ padding: '0.25rem 0.5rem', fontSize: '0.875rem' }}
+                            onClick={e => { e.stopPropagation(); setEditData({ ...item, remark: item.remark || '', location: item.location || '', mobile: item.mobile || '' }) }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            className="btn btn-ghost"
+                            style={{ padding: '0.25rem 0.5rem', fontSize: '0.875rem', color: '#ef4444' }}
+                            onClick={e => { e.stopPropagation(); handleDelete(item.id) }}
+                          >
+                            Delete
+                          </button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))
