@@ -7,3 +7,5 @@ src/pages/test.jsx
 workflow-templates/
 google_sheets_plan.md
 supabase/.temp/
+# security check test login (never commit)
+scripts/.portal-test.env

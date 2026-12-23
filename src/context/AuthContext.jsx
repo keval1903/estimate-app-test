@@ -25,6 +25,9 @@ export function AuthProvider({ children }) {
       
     if (error || !data) {
       console.error('Error fetching role:', error)
+      // No staff row at all (e.g. a client portal login): sign out of the staff app.
+      // Other errors (network etc.) keep the session, as before.
+      if (error?.code === 'PGRST116') await supabase.auth.signOut()
       return false
     }
 

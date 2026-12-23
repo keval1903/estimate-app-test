@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
 import { formatBillNumber, todayIST } from '../lib/formatters'
 import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
+import { linkEstimateSite } from '../lib/siteLink.js'
 import { fetchProductMap } from '../lib/stockUtils.js'
 
 
@@ -443,6 +444,7 @@ export default function EstimateView() {
       }
 
       await saveDeliveryName(activePlatform, id, deliveryName)
+      await linkEstimateSite(id)
       showToast('Dispatched: converted to Estimate & stock deducted ✓')
 
       // Reload the page to ensure all balances and references are fetched correctly

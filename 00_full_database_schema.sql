@@ -13514,3 +13514,750 @@ ALTER TABLE public.catalogue
     ADD CONSTRAINT catalogue_entry_type_check CHECK (entry_type IN ('LENT', 'PERMANENT'));
 
 COMMIT;
+
+
+-- =============================================================================
+-- 28. Security fixes from the access check (scripts/check-portal-rls.mjs)
+--
+-- 1. catalogue / catalogue_items: were open to ANY logged-in user (read, change, delete),
+--    including Laminea Code Finder customers. Now: active staff only (same rule as bills).
+-- 2. Storage bucket selection_images: anyone (even logged out) could list all files, and
+--    any logged-in user could upload or delete. Now: only active staff can list, upload
+--    and delete. The bucket stays public, so existing image links (selection sheets,
+--    PDFs) keep working for everyone who has the link.
+--
+-- Nothing else changes. Billing tables and Code Finder are not touched.
+-- Run this in the Supabase SQL editor.
+-- =============================================================================
+
+BEGIN;
+
+-- ---- 1. Catalogue ----
+ALTER TABLE public.catalogue ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.catalogue_items ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Enable all for authenticated users on catalogue" ON public.catalogue;
+DROP POLICY IF EXISTS "Staff full access to catalogue" ON public.catalogue;
+CREATE POLICY "Staff full access to catalogue"
+    ON public.catalogue
+    FOR ALL
+    TO authenticated
+    USING (public.is_active_staff())
+    WITH CHECK (public.is_active_staff());
+
+DROP POLICY IF EXISTS "Enable all for authenticated users on catalogue_items" ON public.catalogue_items;
+DROP POLICY IF EXISTS "Staff full access to catalogue_items" ON public.catalogue_items;
+CREATE POLICY "Staff full access to catalogue_items"
+    ON public.catalogue_items
+    FOR ALL
+    TO authenticated
+    USING (public.is_active_staff())
+    WITH CHECK (public.is_active_staff());
+
+-- ---- 2. Selection images storage ----
+DROP POLICY IF EXISTS "Public Access" ON storage.objects;
+DROP POLICY IF EXISTS "Allow Uploads" ON storage.objects;
+DROP POLICY IF EXISTS "Allow Deletions" ON storage.objects;
+DROP POLICY IF EXISTS "Staff can list selection images" ON storage.objects;
+DROP POLICY IF EXISTS "Staff can upload selection images" ON storage.objects;
+DROP POLICY IF EXISTS "Staff can delete selection images" ON storage.objects;
+
+-- Listing (and deleting, which needs it) is staff only. Public image links do not use
+-- this policy: the bucket is public, so /object/public/... URLs keep working.
+CREATE POLICY "Staff can list selection images"
+    ON storage.objects
+    FOR SELECT
+    TO authenticated
+    USING (bucket_id = 'selection_images' AND public.is_active_staff());
+
+CREATE POLICY "Staff can upload selection images"
+    ON storage.objects
+    FOR INSERT
+    TO authenticated
+    WITH CHECK (bucket_id = 'selection_images' AND public.is_active_staff());
+
+CREATE POLICY "Staff can delete selection images"
+    ON storage.objects
+    FOR DELETE
+    TO authenticated
+    USING (bucket_id = 'selection_images' AND public.is_active_staff());
+
+COMMIT;
+
+
+-- =============================================================================
+-- 29. CCAI client portal: login accounts (step 2 of the portal plan)
+--
+-- 1. handle_new_user(): CCAI portal logins (@ccaiportal.local, or app_metadata
+--    account_type = 'ccai_portal') are NOT given a staff row. Without this, every portal
+--    client would become STAFF in user_roles. Laminea (@codefinder.local) stays excluded.
+-- 2. New table ccai_portal_users: one portal login per CCAI client.
+--    Admins can read it from the app; all changes go through the edge function
+--    `ccai-portal-account` (service role), which only admins may call.
+--
+-- Additive: no existing table or data changes. The admin wipe keeps these logins
+-- (deleting a client sets client_id to NULL).
+-- Run this in the Supabase SQL editor BEFORE deploying the edge function.
+-- =============================================================================
+
+BEGIN;
+
+-- ---- 1. Never make portal logins staff ----
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF COALESCE(NEW.raw_app_meta_data ->> 'account_type', '') NOT IN ('code_finder', 'ccai_portal')
+     AND LOWER(COALESCE(NEW.email, '')) NOT LIKE '%@codefinder.local'
+     AND LOWER(COALESCE(NEW.email, '')) NOT LIKE '%@ccaiportal.local'
+  THEN
+      INSERT INTO public.user_roles (id, username, role, is_active)
+      VALUES (
+        NEW.id,
+        SPLIT_PART(NEW.email, '@', 1),
+        'STAFF',
+        true
+      );
+  END IF;
+
+  RETURN NEW;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
+
+-- ---- 2. Portal accounts ----
+CREATE TABLE IF NOT EXISTS public.ccai_portal_users (
+    id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    client_id UUID REFERENCES public.clients(id) ON DELETE SET NULL,
+    username TEXT NOT NULL UNIQUE,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    must_change_password BOOLEAN NOT NULL DEFAULT true,
+    created_by UUID REFERENCES public.user_roles(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_login_at TIMESTAMPTZ
+);
+
+-- One portal login per client.
+CREATE UNIQUE INDEX IF NOT EXISTS ccai_portal_users_client_idx
+    ON public.ccai_portal_users (client_id) WHERE client_id IS NOT NULL;
+
+ALTER TABLE public.ccai_portal_users ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON public.ccai_portal_users FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.ccai_portal_users TO authenticated;
+GRANT ALL ON public.ccai_portal_users TO service_role;
+
+DROP POLICY IF EXISTS "Admins can read portal users" ON public.ccai_portal_users;
+CREATE POLICY "Admins can read portal users"
+    ON public.ccai_portal_users
+    FOR SELECT
+    TO authenticated
+    USING (public.is_admin());
+
+-- Safety net: if a portal login ever got a staff row (e.g. created before this file ran),
+-- remove it so it cannot act as staff.
+DELETE FROM public.user_roles r
+USING auth.users u
+WHERE r.id = u.id
+  AND (LOWER(COALESCE(u.email, '')) LIKE '%@ccaiportal.local'
+       OR COALESCE(u.raw_app_meta_data ->> 'account_type', '') = 'ccai_portal')
+  AND u.id IN (SELECT id FROM public.ccai_portal_users);
+
+COMMIT;
+
+
+-- =============================================================================
+-- 30. Link bills to sites (CCAI client portal, step 3)
+--
+-- Only for clients that HAVE a portal login (ccai_portal_users). For every other
+-- client nothing happens: no sites are created and no bill is touched.
+--
+--   estimates.site_id          the site (client_sites.id) a bill belongs to.
+--                              estimates.site_name stays the printed text.
+--   client_sites.site_code     automatic code, e.g. VI-BA-01, set once, never typed.
+--   norm_site_name(text)       UPPERCASE, trimmed, single spaces: "Bunglow  andheri " ->
+--                              "BUNGLOW ANDHERI". Sites match on this.
+--   link_estimate_site(id)     staff: link one bill to its client's site (creates the site
+--                              if the client has none with that name). Called by the app
+--                              after a bill is saved. Two staff saving at once cannot
+--                              create twin sites (per client + name lock).
+--   backfill_client_sites(id)  admins: link all existing bills of one client.
+--
+-- Additive: new nullable columns, new functions. Run in the Supabase SQL editor.
+-- =============================================================================
+
+BEGIN;
+
+ALTER TABLE public.estimates
+    ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES public.client_sites(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS estimates_site_id_idx ON public.estimates (site_id);
+
+ALTER TABLE public.client_sites
+    ADD COLUMN IF NOT EXISTS site_code TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS client_sites_site_code_idx
+    ON public.client_sites (platform, site_code) WHERE site_code IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION public.norm_site_name(p TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+AS $$
+    SELECT upper(regexp_replace(btrim(coalesce(p, '')), '\s+', ' ', 'g'))
+$$;
+
+CREATE INDEX IF NOT EXISTS client_sites_client_norm_idx
+    ON public.client_sites (platform, client_id, public.norm_site_name(site_name));
+
+-- Code = client part (party code, else initials) - site initials - 2-digit number.
+CREATE OR REPLACE FUNCTION public.make_site_code(p_platform TEXT, p_client_id UUID, p_site_name TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_client TEXT;
+    v_site TEXT;
+    v_words TEXT[];
+    v_code TEXT;
+    v_n INT := 1;
+BEGIN
+    SELECT upper(regexp_replace(coalesce(nullif(btrim(c.party_code), ''),
+               (SELECT string_agg(left(w, 1), '') FROM unnest(regexp_split_to_array(btrim(c.name), '\s+')) AS w)), '[^A-Za-z0-9]', '', 'g'))
+      INTO v_client
+      FROM public.clients c WHERE c.id = p_client_id;
+    v_client := left(coalesce(nullif(v_client, ''), 'CL'), 6);
+
+    v_words := regexp_split_to_array(regexp_replace(public.norm_site_name(p_site_name), '[^A-Z0-9 ]', '', 'g'), '\s+');
+    IF coalesce(array_length(v_words, 1), 0) <= 1 THEN
+        v_site := left(coalesce(v_words[1], ''), 4);
+    ELSE
+        SELECT left(string_agg(left(w, 1), ''), 4) INTO v_site FROM unnest(v_words) AS w WHERE w <> '';
+    END IF;
+    v_site := coalesce(nullif(v_site, ''), 'S');
+
+    LOOP
+        v_code := v_client || '-' || v_site || '-' || lpad(v_n::TEXT, 2, '0');
+        EXIT WHEN NOT EXISTS (SELECT 1 FROM public.client_sites WHERE platform = p_platform AND site_code = v_code);
+        v_n := v_n + 1;
+    END LOOP;
+    RETURN v_code;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.link_estimate_site(p_estimate_id UUID)
+RETURNS UUID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_client UUID;
+    v_platform TEXT;
+    v_name TEXT;
+    v_site UUID;
+    v_code TEXT;
+BEGIN
+    IF public.is_active_staff() IS DISTINCT FROM TRUE THEN
+        RAISE EXCEPTION 'Active staff access required';
+    END IF;
+
+    SELECT client_id, platform, public.norm_site_name(site_name)
+      INTO v_client, v_platform, v_name
+      FROM public.estimates WHERE id = p_estimate_id;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+
+    -- Only clients with a portal login get linked; everyone else is left alone.
+    IF v_client IS NULL OR NOT EXISTS (SELECT 1 FROM public.ccai_portal_users WHERE client_id = v_client) THEN
+        RETURN NULL;
+    END IF;
+
+    IF v_name = '' THEN
+        UPDATE public.estimates SET site_id = NULL WHERE id = p_estimate_id AND site_id IS NOT NULL;
+        RETURN NULL;
+    END IF;
+
+    -- One site per client + name, even if two staff save at the same moment.
+    PERFORM pg_advisory_xact_lock(hashtext('site:' || v_platform || ':' || v_client::TEXT || ':' || v_name));
+
+    SELECT id, site_code INTO v_site, v_code
+      FROM public.client_sites
+     WHERE platform = v_platform AND client_id = v_client AND public.norm_site_name(site_name) = v_name
+     ORDER BY created_at, id
+     LIMIT 1;
+
+    -- A site saved earlier for this client by NAME only (client_id empty): adopt it.
+    IF v_site IS NULL THEN
+        SELECT s.id, s.site_code INTO v_site, v_code
+          FROM public.client_sites s
+         WHERE s.platform = v_platform AND s.client_id IS NULL
+           AND public.norm_site_name(s.site_name) = v_name
+           AND public.norm_site_name(s.client_name) = (SELECT public.norm_site_name(name) FROM public.clients WHERE id = v_client)
+         ORDER BY s.created_at, s.id
+         LIMIT 1;
+        IF v_site IS NOT NULL THEN
+            UPDATE public.client_sites SET client_id = v_client WHERE id = v_site;
+        END IF;
+    END IF;
+
+    IF v_site IS NULL THEN
+        INSERT INTO public.client_sites (client_id, client_name, platform, site_name, status)
+        VALUES (v_client, (SELECT name FROM public.clients WHERE id = v_client), v_platform, v_name, 'ONGOING')
+        RETURNING id INTO v_site;
+    END IF;
+
+    IF v_code IS NULL THEN
+        UPDATE public.client_sites SET site_code = public.make_site_code(v_platform, v_client, v_name) WHERE id = v_site;
+    END IF;
+
+    UPDATE public.estimates SET site_id = v_site WHERE id = p_estimate_id AND site_id IS DISTINCT FROM v_site;
+    RETURN v_site;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.backfill_client_sites(p_client_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_id UUID;
+    v_linked INT := 0;
+    v_no_site INT := 0;
+BEGIN
+    IF public.is_admin() IS DISTINCT FROM TRUE THEN
+        RAISE EXCEPTION 'Only an admin can link old bills.';
+    END IF;
+    FOR v_id IN SELECT id FROM public.estimates WHERE client_id = p_client_id LOOP
+        IF public.link_estimate_site(v_id) IS NULL THEN v_no_site := v_no_site + 1; ELSE v_linked := v_linked + 1; END IF;
+    END LOOP;
+    RETURN jsonb_build_object(
+        'linked', v_linked,
+        'no_site', v_no_site,
+        'sites', (SELECT count(*) FROM public.client_sites WHERE client_id = p_client_id)
+    );
+END;
+$$;
+
+-- Staff: does this client have a portal login? (Create Estimate then suggests only the
+-- client's own sites.) Staff cannot read ccai_portal_users itself, only this yes/no.
+CREATE OR REPLACE FUNCTION public.client_has_portal(p_client_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT public.is_active_staff() IS TRUE
+       AND EXISTS (SELECT 1 FROM public.ccai_portal_users WHERE client_id = p_client_id)
+$$;
+
+REVOKE ALL ON FUNCTION public.client_has_portal(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.client_has_portal(UUID) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.make_site_code(TEXT, UUID, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.link_estimate_site(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.backfill_client_sites(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.link_estimate_site(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.backfill_client_sites(UUID) TO authenticated;
+
+COMMIT;
+
+
+-- =============================================================================
+-- 31. CCAI client portal: the ONLY way a portal client reads data (step 4)
+--
+-- Portal clients cannot read any table directly (row-level security, staff only).
+-- They call these functions, which:
+--   * find the caller by auth.uid() in ccai_portal_users,
+--   * require the login to be active (and, except for "me", the password changed),
+--   * always filter by that login's client_id AND platform 'ccai',
+--   * return only material fields: product, unit, quantity, bill no., date.
+--     Never rates, amounts, payments, balances, staff names or other clients.
+--
+--   ccai_portal_me()                      who am I (username, client name, party code,
+--                                          must_change_password); records last login
+--   ccai_portal_mark_password_changed()   after the client set their own password
+--   ccai_portal_sites()                   my sites + "General" (bills without a site)
+--   ccai_portal_site_lines(site_id)       material lines of one site (NULL = General),
+--                                          estimates and returns, each with bill + date
+--   ccai_portal_site_selection(site_id)   selection sheet rows of one site
+--
+-- Needs 29 and 30. Additive only. Run in the Supabase SQL editor.
+-- =============================================================================
+
+BEGIN;
+
+-- dd-mm-yyyy / dd/mm/yyyy / yyyy-mm-dd text -> date (NULL if unreadable). Never fails.
+CREATE OR REPLACE FUNCTION public.ccai_portal_date(p TEXT)
+RETURNS DATE
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+BEGIN
+    IF p ~ '^\d{4}-\d{2}-\d{2}' THEN RETURN substring(p FROM 1 FOR 10)::DATE; END IF;
+    IF p ~ '^\d{1,2}[-/]\d{1,2}[-/]\d{4}' THEN RETURN to_date(replace(substring(p FROM 1 FOR 10), '/', '-'), 'DD-MM-YYYY'); END IF;
+    RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END;
+$$;
+
+-- Text -> number, 0 if empty or not a number. Never fails.
+CREATE OR REPLACE FUNCTION public.ccai_portal_num(p TEXT)
+RETURNS NUMERIC
+LANGUAGE sql
+IMMUTABLE
+AS $$
+    SELECT CASE WHEN btrim(coalesce(p, '')) ~ '^-?\d+(\.\d+)?$' THEN btrim(p)::NUMERIC ELSE 0 END
+$$;
+
+-- The caller's client, or NULL. Internal: not callable from the app.
+CREATE OR REPLACE FUNCTION public.ccai_portal_client(p_require_password_changed BOOLEAN DEFAULT true)
+RETURNS UUID
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT client_id
+      FROM public.ccai_portal_users
+     WHERE id = auth.uid()
+       AND is_active
+       AND client_id IS NOT NULL
+       AND (NOT p_require_password_changed OR NOT must_change_password)
+$$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_me()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v JSONB;
+BEGIN
+    SELECT jsonb_build_object(
+               'username', u.username,
+               'client_name', c.name,
+               'party_code', c.party_code,
+               'must_change_password', u.must_change_password)
+      INTO v
+      FROM public.ccai_portal_users u
+      JOIN public.clients c ON c.id = u.client_id
+     WHERE u.id = auth.uid() AND u.is_active;
+    IF v IS NULL THEN RETURN NULL; END IF;
+    UPDATE public.ccai_portal_users SET last_login_at = now() WHERE id = auth.uid();
+    RETURN v;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_mark_password_changed()
+RETURNS VOID
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    UPDATE public.ccai_portal_users SET must_change_password = false
+     WHERE id = auth.uid() AND is_active;
+$$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_sites()
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_client UUID := public.ccai_portal_client();
+BEGIN
+    IF v_client IS NULL THEN RETURN '[]'::JSONB; END IF;
+    RETURN coalesce((
+        SELECT jsonb_agg(x ORDER BY x->>'last_date' DESC NULLS LAST, x->>'site_name')
+          FROM (
+            SELECT jsonb_build_object(
+                       'site_id', e.site_id,
+                       'site_name', coalesce(s.site_name, 'General'),
+                       'site_code', s.site_code,
+                       'last_date', max(public.ccai_portal_date(e.bill_date)) FILTER (WHERE e.type = 'ESTIMATE'),
+                       'bills', count(*) FILTER (WHERE e.type = 'ESTIMATE'),
+                       'returns', count(*) FILTER (WHERE e.type = 'RETURN')) AS x
+              FROM public.estimates e
+              LEFT JOIN public.client_sites s ON s.id = e.site_id AND s.client_id = v_client
+             WHERE e.client_id = v_client
+               AND e.platform = 'ccai'
+               AND e.type IN ('ESTIMATE', 'RETURN')
+             GROUP BY e.site_id, s.site_name, s.site_code
+          ) t), '[]'::JSONB);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_site_lines(p_site_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_client UUID := public.ccai_portal_client();
+BEGIN
+    IF v_client IS NULL THEN RETURN '[]'::JSONB; END IF;
+    -- A site id that is not this client's returns nothing.
+    IF p_site_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.client_sites WHERE id = p_site_id AND client_id = v_client) THEN
+        RETURN '[]'::JSONB;
+    END IF;
+    RETURN coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+                   'kind', e.type,
+                   'bill_number', e.bill_number,
+                   'bill_date', public.ccai_portal_date(e.bill_date),
+                   'product', i.product_name_snapshot,
+                   'unit', CASE WHEN i.calculation_type_snapshot IN ('SQFT', 'INCH', 'FEET') THEN 'Nos.' ELSE coalesce(i.unit_snapshot, '') END,
+                   'qty', public.ccai_portal_num(CASE WHEN i.calculation_type_snapshot IN ('SQFT', 'INCH', 'FEET')
+                                                      THEN i.nos::TEXT ELSE i.quantity::TEXT END))
+               ORDER BY public.ccai_portal_date(e.bill_date), e.bill_number, i.serial_number)
+          FROM public.estimates e
+          JOIN public.estimate_items i ON i.estimate_id = e.id
+         WHERE e.client_id = v_client
+           AND e.platform = 'ccai'
+           AND e.type IN ('ESTIMATE', 'RETURN')
+           AND e.site_id IS NOT DISTINCT FROM p_site_id), '[]'::JSONB);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_site_selection(p_site_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_client UUID := public.ccai_portal_client();
+    v_rows JSONB;
+BEGIN
+    IF v_client IS NULL OR p_site_id IS NULL THEN RETURN '[]'::JSONB; END IF;
+    SELECT details -> 'selectionSheetTable' INTO v_rows
+      FROM public.client_sites WHERE id = p_site_id AND client_id = v_client;
+    IF v_rows IS NULL OR jsonb_typeof(v_rows) <> 'array' THEN RETURN '[]'::JSONB; END IF;
+    -- Only these four fields; empty rows dropped.
+    RETURN coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+                   'room', coalesce(r->>'roomType', ''),
+                   'code', coalesce(r->>'sheetCode', ''),
+                   'remark', coalesce(r->>'remark', ''),
+                   'qty', coalesce(r->>'qty', '')))
+          FROM jsonb_array_elements(v_rows) AS r
+         WHERE coalesce(r->>'roomType', '') <> '' OR coalesce(r->>'sheetCode', '') <> ''
+            OR coalesce(r->>'remark', '') <> '' OR coalesce(r->>'qty', '') <> ''), '[]'::JSONB);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.ccai_portal_client(BOOLEAN) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.ccai_portal_me() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_mark_password_changed() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_sites() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_site_lines(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_site_selection(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_me() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_mark_password_changed() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_sites() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_site_lines(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_site_selection(UUID) TO authenticated;
+
+COMMIT;
+
+
+-- =============================================================================
+-- 32. CCAI client portal: admin view of a client's sites (same data the client sees)
+--
+-- The portal functions from 31 now call three internal functions that take a client id.
+-- The client-facing functions still get that id ONLY from the login (auth.uid()), so a
+-- client can never pass in someone else's id. The new admin functions take a client id,
+-- but answer only an active admin, and only for a CCAI client.
+--
+--   ccai_portal_admin_sites(client_id)                  sites of any CCAI client (admin)
+--   ccai_portal_admin_site_lines(client_id, site_id)    material lines of one site (admin)
+--   ccai_portal_admin_site_selection(client_id, site_id) selection sheet of one site (admin)
+--   ccai_portal_admin_overview()                        all portal logins with client + site count
+--
+-- Same output as ccai_portal_sites / _site_lines / _site_selection.
+-- Needs 29, 30 and 31. Additive only (same names and arguments for the 31 functions).
+-- =============================================================================
+
+BEGIN;
+
+-- ---- Internal: everything is filtered by p_client, platform 'ccai' ----
+CREATE OR REPLACE FUNCTION public.ccai_portal_sites_for(p_client UUID)
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT coalesce((
+        SELECT jsonb_agg(x ORDER BY x->>'last_date' DESC NULLS LAST, x->>'site_name')
+          FROM (
+            SELECT jsonb_build_object(
+                       'site_id', s.id,
+                       'site_name', coalesce(s.site_name, 'General'),
+                       'site_code', s.site_code,
+                       'last_date', max(public.ccai_portal_date(e.bill_date)) FILTER (WHERE e.type = 'ESTIMATE'),
+                       'bills', count(*) FILTER (WHERE e.type = 'ESTIMATE'),
+                       'returns', count(*) FILTER (WHERE e.type = 'RETURN')) AS x
+              FROM public.estimates e
+              -- A site of another client is never shown: its bills fall under "General".
+              LEFT JOIN public.client_sites s ON s.id = e.site_id AND s.client_id = p_client
+             WHERE p_client IS NOT NULL
+               AND e.client_id = p_client
+               AND e.platform = 'ccai'
+               AND e.type IN ('ESTIMATE', 'RETURN')
+             GROUP BY s.id, s.site_name, s.site_code
+          ) t), '[]'::JSONB)
+$$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_site_lines_for(p_client UUID, p_site_id UUID)
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+                   'kind', e.type,
+                   'bill_number', e.bill_number,
+                   'bill_date', public.ccai_portal_date(e.bill_date),
+                   'product', i.product_name_snapshot,
+                   'unit', CASE WHEN i.calculation_type_snapshot IN ('SQFT', 'INCH', 'FEET') THEN 'Nos.' ELSE coalesce(i.unit_snapshot, '') END,
+                   'qty', public.ccai_portal_num(CASE WHEN i.calculation_type_snapshot IN ('SQFT', 'INCH', 'FEET')
+                                                      THEN i.nos::TEXT ELSE i.quantity::TEXT END))
+               ORDER BY public.ccai_portal_date(e.bill_date), e.bill_number, i.serial_number)
+          FROM public.estimates e
+          JOIN public.estimate_items i ON i.estimate_id = e.id
+          LEFT JOIN public.client_sites s ON s.id = e.site_id AND s.client_id = p_client
+         WHERE p_client IS NOT NULL
+           AND e.client_id = p_client
+           AND e.platform = 'ccai'
+           AND e.type IN ('ESTIMATE', 'RETURN')
+           -- p_site_id NULL = "General": no site, or a site that is not this client's.
+           AND s.id IS NOT DISTINCT FROM p_site_id
+           AND (p_site_id IS NULL OR EXISTS (
+                 SELECT 1 FROM public.client_sites c WHERE c.id = p_site_id AND c.client_id = p_client))), '[]'::JSONB)
+$$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_site_selection_for(p_client UUID, p_site_id UUID)
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+                   'room', coalesce(r->>'roomType', ''),
+                   'code', coalesce(r->>'sheetCode', ''),
+                   'remark', coalesce(r->>'remark', ''),
+                   'qty', coalesce(r->>'qty', '')))
+          FROM public.client_sites c
+          CROSS JOIN LATERAL jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(c.details -> 'selectionSheetTable') = 'array'
+                      THEN c.details -> 'selectionSheetTable' ELSE '[]'::JSONB END) AS r
+         WHERE p_client IS NOT NULL AND p_site_id IS NOT NULL
+           AND c.id = p_site_id AND c.client_id = p_client
+           AND (coalesce(r->>'roomType', '') <> '' OR coalesce(r->>'sheetCode', '') <> ''
+                OR coalesce(r->>'remark', '') <> '' OR coalesce(r->>'qty', '') <> '')), '[]'::JSONB)
+$$;
+
+-- ---- Client-facing (same names as 31): client comes ONLY from the login ----
+CREATE OR REPLACE FUNCTION public.ccai_portal_sites()
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $$ SELECT public.ccai_portal_sites_for(public.ccai_portal_client()) $$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_site_lines(p_site_id UUID)
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $$ SELECT public.ccai_portal_site_lines_for(public.ccai_portal_client(), p_site_id) $$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_site_selection(p_site_id UUID)
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $$ SELECT public.ccai_portal_site_selection_for(public.ccai_portal_client(), p_site_id) $$;
+
+-- ---- Admin: any CCAI client, admins only (anyone else gets NULL = nothing) ----
+CREATE OR REPLACE FUNCTION public.ccai_portal_admin_client(p_client_id UUID)
+RETURNS UUID
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT c.id FROM public.clients c
+     WHERE c.id = p_client_id AND c.platform = 'ccai' AND public.is_admin()
+$$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_admin_sites(p_client_id UUID)
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $$ SELECT public.ccai_portal_sites_for(public.ccai_portal_admin_client(p_client_id)) $$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_admin_site_lines(p_client_id UUID, p_site_id UUID)
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $$ SELECT public.ccai_portal_site_lines_for(public.ccai_portal_admin_client(p_client_id), p_site_id) $$;
+
+CREATE OR REPLACE FUNCTION public.ccai_portal_admin_site_selection(p_client_id UUID, p_site_id UUID)
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $$ SELECT public.ccai_portal_site_selection_for(public.ccai_portal_admin_client(p_client_id), p_site_id) $$;
+
+-- All portal logins for the admin page (no passwords; those live only in Supabase Auth).
+CREATE OR REPLACE FUNCTION public.ccai_portal_admin_overview()
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT CASE WHEN NOT public.is_admin() THEN '[]'::JSONB ELSE coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+                   'user_id', u.id,
+                   'username', u.username,
+                   'is_active', u.is_active,
+                   'must_change_password', u.must_change_password,
+                   'last_login_at', u.last_login_at,
+                   'created_at', u.created_at,
+                   'client_id', c.id,
+                   'client_name', c.name,
+                   'party_code', c.party_code,
+                   'sites', (SELECT count(*) FROM public.client_sites s WHERE s.client_id = c.id AND s.platform = 'ccai'))
+               ORDER BY lower(coalesce(c.name, u.username)))
+          FROM public.ccai_portal_users u
+          LEFT JOIN public.clients c ON c.id = u.client_id), '[]'::JSONB) END
+$$;
+
+-- Internal functions: nobody calls them directly.
+REVOKE ALL ON FUNCTION public.ccai_portal_sites_for(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.ccai_portal_site_lines_for(UUID, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.ccai_portal_site_selection_for(UUID, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.ccai_portal_admin_client(UUID) FROM PUBLIC, anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.ccai_portal_sites() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_site_lines(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_site_selection(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_admin_sites(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_admin_site_lines(UUID, UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_admin_site_selection(UUID, UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ccai_portal_admin_overview() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_sites() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_site_lines(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_site_selection(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_admin_sites(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_admin_site_lines(UUID, UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_admin_site_selection(UUID, UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ccai_portal_admin_overview() TO authenticated;
+
+COMMIT;

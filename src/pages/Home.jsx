@@ -239,6 +239,16 @@ export default function Home() {
           </button>
         )}
 
+        {role === 'ADMIN' && activePlatform === 'ccai' && (
+          <button className="home-btn" onClick={() => navigate(`/${activePlatform}/client-portal`)}>
+            <div className="home-btn-icon" style={{ background: '#fdf6e3' }}>🔑</div>
+            <div>
+              <div className="home-btn-text">CLIENT PORTAL</div>
+              <div className="home-btn-sub">Client logins and what each client sees, site wise</div>
+            </div>
+          </button>
+        )}
+
         {role === 'ADMIN' && (
           <>
             <button className="home-btn" onClick={handleBackupDownload} disabled={downloadingBackup}>

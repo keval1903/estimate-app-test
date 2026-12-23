@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
 import { restoreStockForEstimates, fetchProductMap } from '../lib/stockUtils.js'
 import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
+import { linkEstimateSite } from '../lib/siteLink.js'
 import { isFuzzyMatch } from '../lib/searchUtils'
 import { formatBillNumber, todayIST } from '../lib/formatters'
 
@@ -231,6 +232,7 @@ export default function EstimateList() {
       }
 
       await saveDeliveryName(activePlatform, est.id, deliveryName)
+      await linkEstimateSite(est.id)
       showToast('Dispatched: converted to Estimate & stock deducted ✓')
       fetchEstimates()
     } catch (e) {

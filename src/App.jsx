@@ -11,6 +11,7 @@ import Clients from './pages/Clients'
 import ClientLedger from './pages/ClientLedger'
 import ClientStatement from './pages/ClientStatement'
 import Outstanding from './pages/Outstanding'
+import ClientPortal from './pages/ClientPortal'
 import UserManagement from './pages/UserManagement'
 import SalesReport from './pages/SalesReport'
 import SelectionSheetList from './pages/SelectionSheetList'
@@ -69,6 +70,8 @@ export default function App() {
             <Route path="clients/:id" element={<ClientLedger />} />
             <Route path="clients/:id/statement" element={<ClientStatement />} />
             <Route path="outstanding" element={<Outstanding />} />
+            <Route path="client-portal" element={<ClientPortal />} />
+            <Route path="client-portal/:clientId" element={<ClientPortal />} />
             <Route path="client-sites" element={<ClientSitesList />} />
             <Route path="client-sites/:clientId" element={<ClientSitesView />} />
             <Route path="client-sites/:clientId/edit/:siteId" element={<SiteDetailsEditor />} />

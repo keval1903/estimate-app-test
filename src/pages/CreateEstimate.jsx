@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useNavigate, useParams, useLocation } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
@@ -12,6 +12,7 @@ import { formatBillNumber } from '../lib/formatters'
 import { useHistory } from '../hooks/useHistory.js'
 import { assignEstimateItemIds } from '../lib/estimateItemIds.js'
 import { fetchProductMap } from '../lib/stockUtils.js'
+import { linkEstimateSite } from '../lib/siteLink.js'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 function todayIST() {
@@ -850,18 +851,45 @@ export default function CreateEstimate() {
     setClientSuggestionIdx(-1)
   }, [clientName, allClients, clientCategory])
 
+  // ── The chosen client's own sites (suggested first, marked 📍) ──
+  // A client with a portal login sees ONLY their own sites (the portal groups by them).
+  const [clientSites, setClientSites] = useState([])
+  const [clientHasPortal, setClientHasPortal] = useState(false)
+  useEffect(() => {
+    const cName = clientName.trim().toUpperCase()
+    const found = cName ? allClients.find(c => c.name === cName) : null
+    if (!found?.id) { setClientSites([]); setClientHasPortal(false); return }
+    let cancelled = false
+    const t = setTimeout(async () => {
+      const [{ data, error }, portal] = await Promise.all([
+        supabase.from('client_sites').select('id, site_name')
+          .eq('platform', activePlatform).eq('client_id', found.id).order('site_name'),
+        supabase.rpc('client_has_portal', { p_client_id: found.id })
+      ])
+      if (cancelled) return
+      if (!error) setClientSites((data || []).map(x => ({ id: 'cs-' + x.id, site_name: x.site_name, own: true })))
+      setClientHasPortal(portal?.data === true) // false if the function is not there yet
+    }, 300)
+    return () => { cancelled = true; clearTimeout(t) }
+  }, [clientName, allClients, activePlatform])
+  const siteOptions = useMemo(() => {
+    if (clientHasPortal) return clientSites
+    const own = new Set(clientSites.map(x => x.site_name.trim().toUpperCase()))
+    return [...clientSites, ...allSites.filter(x => !own.has((x.site_name || '').trim().toUpperCase()))]
+  }, [clientSites, allSites, clientHasPortal])
+
   // ── Site search ──
   useEffect(() => {
     const qRaw = siteName.trim().toLowerCase()
     const q = qRaw.replace(/\s+/g, '')
     if (!qRaw) {
-      setSiteSuggestions(allSites.slice(0, 8))
+      setSiteSuggestions(siteOptions.slice(0, 8))
       return
     }
     const searchTerms = qRaw.split(/\s+/)
     const smartTerms = qRaw.match(/[a-z]+|[0-9]+/g) || []
 
-    const results = allSites.filter(s => {
+    const results = siteOptions.filter(s => {
       const sName = s.site_name.toLowerCase()
       const matchesAllTerms = searchTerms.every(term => sName.includes(term))
       const matchesSmartTerms = smartTerms.length > 0 && smartTerms.every(term => sName.includes(term))
@@ -870,8 +898,9 @@ export default function CreateEstimate() {
         matchesAllTerms || matchesSmartTerms ||
         isFuzzyMatch(q, sName)
     })
-    setSiteSuggestions(rankByMatch(results, qRaw, s => s.site_name).slice(0, 8))
-  }, [siteName, allSites])
+    const ranked = rankByMatch(results, qRaw, s => s.site_name)
+    setSiteSuggestions([...ranked.filter(s => s.own), ...ranked.filter(s => !s.own)].slice(0, 8))
+  }, [siteName, siteOptions])
 
   // ── Select a product from suggestions ──
   function selectProduct(p) {
@@ -1506,6 +1535,7 @@ export default function CreateEstimate() {
         showToast(`${docType === 'QUOTATION' ? 'Quotation' : 'Estimate'} updated ✓`)
         await saveReceivedByAfterBill(id)
         await saveCategoryAfterBill(id)
+        await linkEstimateSite(id)
         navigate(`/${activePlatform}/estimate/view/${id}`)
 
       } else {
@@ -1573,6 +1603,7 @@ export default function CreateEstimate() {
             showToast(`${docType === 'QUOTATION' ? 'Quotation' : 'Estimate'} created from Enquiry ✓`)
             await saveReceivedByAfterBill(estResult?.estimate_id)
             await saveCategoryAfterBill(estResult?.estimate_id)
+            await linkEstimateSite(estResult?.estimate_id)
             navigate(`/${activePlatform}/estimate/view/${estResult.estimate_id}`)
             return;
         }
@@ -1707,6 +1738,7 @@ export default function CreateEstimate() {
         showToast(`${docType === 'QUOTATION' ? 'Quotation' : docType === 'RETURN' ? 'Sales Return' : 'Estimate'} saved ✓`)
         await saveReceivedByAfterBill(est.id)
         await saveCategoryAfterBill(est.id)
+        await linkEstimateSite(est.id)
         navigate(`/${activePlatform}/estimate/view/${est.id}`)
       }
     } catch (err) {
@@ -1953,7 +1985,7 @@ export default function CreateEstimate() {
                       }}
                       style={siteSuggestionIdx === idx ? { background: 'var(--bg)', borderLeft: '3px solid var(--accent)' } : {}}
                       onMouseDown={() => { setSiteName(s.site_name); setShowSiteSuggestions(false) }}>
-                      {s.site_name}
+                      {s.own ? '📍 ' : ''}{s.site_name}
                     </div>
                   ))}
                 </div>
