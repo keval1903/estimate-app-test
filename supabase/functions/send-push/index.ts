@@ -91,6 +91,17 @@ serve(async (req: Request) => {
       url = '/app/chat'
     } else if (claim.event_type === 'PROPOSAL_RESPONSE') {
       body = `Customer responded to a proposal: ${claim.event_payload.response}`
+    } else if (claim.event_type === 'ORDER_PLACED') {
+      const no = claim.event_payload?.enquiry_number
+      body = `A customer placed an order${no ? ` (enquiry #${no})` : ''}`
+    } else if (claim.event_type === 'ENQUIRY_CONFIRMED') {
+      // To the customer: must open the customer portal, not a staff page.
+      const no = claim.event_payload?.enquiry_number
+      body = `Your enquiry${no ? ` #${no}` : ''} is confirmed. Tap to place your order.`
+      url = '/app/enquiries'
+    } else if (claim.event_type === 'PROPOSAL_SUBMITTED') {
+      body = 'We have replied to your enquiry. Tap to see it.'
+      url = '/app/enquiries'
     }
 
     const pushPayload = JSON.stringify({
@@ -110,8 +121,9 @@ serve(async (req: Request) => {
     const successfulSubs = new Set((logs || []).map(l => l.subscription_id))
     let hasFailures = false
 
-    for (const sub of subs) {
-      if (successfulSubs.has(sub.id)) continue; // Already succeeded
+    // All devices at the same time, so one slow device does not hold up the others.
+    await Promise.all(subs.map(async (sub) => {
+      if (successfulSubs.has(sub.id)) return; // Already succeeded
 
       const pushSub = {
         endpoint: sub.endpoint,
@@ -122,7 +134,9 @@ serve(async (req: Request) => {
       }
 
       try {
-        await webpush.sendNotification(pushSub, pushPayload)
+        // High urgency: phones deliver it right away even when the screen is off.
+        // The default ("normal") lets the phone hold it back to save battery.
+        await webpush.sendNotification(pushSub, pushPayload, { urgency: 'high' })
         
         await supabase.from('push_delivery_log').upsert({
           outbox_id: outboxId,
@@ -161,7 +175,7 @@ serve(async (req: Request) => {
           }
         }
       }
-    }
+    }))
 
     if (hasFailures && claim.retry_count < claim.max_retries) {
       const backoff = Math.pow(2, claim.retry_count) * 60000 // 1m, 2m, 4m
