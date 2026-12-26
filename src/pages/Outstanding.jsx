@@ -1,6 +1,7 @@
 // Outstanding list: Ledger clients and Short term clients, in two sections on one page.
 //   Ledger:     balance = opening balance + estimates − returns − payments
 //               (same sum as the Clients & Ledger page). Only clients who owe money are listed.
+//               CCAI: split into Normal and GST for clients who have GST (34_item_gst.sql).
 //   Short term: every Short term estimate not yet marked paid, grouped by client name.
 //               "Mark paid" sets estimates.short_term_paid_at (25_short_term_paid.sql).
 import { useState, useEffect, useMemo } from 'react'
@@ -10,6 +11,8 @@ import { useToast } from '../hooks/useToast.jsx'
 import { supabase } from '../lib/supabase'
 import { formatBillNumber } from '../lib/formatters'
 import { parseDate } from '../lib/statementCalc'
+import { splitBalance } from '../lib/gstSplit'
+import { sideText } from '../components/GstSplit.jsx'
 
 const money = n => {
   const v = Number(n) || 0
@@ -45,6 +48,8 @@ export default function Outstanding() {
   const [shortReady, setShortReady] = useState(true)
   const [open, setOpen] = useState({})
   const [busyId, setBusyId] = useState(null)
+  const [side, setSide] = useState('ALL') // Ledger list: ALL | NORMAL | GST
+  const [gstNote, setGstNote] = useState('')
   const [tab, setTab] = useState('LEDGER') // only one list shows at a time
   const [fromDate, setFromDate] = useState('') // Short term date filter (yyyy-mm-dd), on the bill date
   const [toDate, setToDate] = useState('')
@@ -73,9 +78,25 @@ export default function Outstanding() {
         if (p.is_archived || !bal.has(p.client_id)) continue
         bal.set(p.client_id, bal.get(p.client_id) - (Number(p.amount) || 0))
       }
+      // GST side per client. If it cannot be read, the page shows full balances as before.
+      const gstById = new Map()
+      setGstNote('')
+      if (activePlatform === 'ccai') {
+        try {
+          const g = await fetchAll(() => supabase.rpc('client_gst_balances', { p_platform: activePlatform }).order('client_id'))
+          for (const x of g) gstById.set(x.client_id, Number(x.gst_balance) || 0)
+        } catch (e) {
+          console.error('GST split:', e)
+          if (e.code !== 'PGRST202' && e.code !== '42883') setGstNote('Could not load the Normal / GST split. Balances below are the full amounts.')
+        }
+      }
       setLedger(clients
-        .map(c => ({ ...c, balance: Math.round(bal.get(c.id) * 100) / 100 }))
-        .filter(c => c.balance > 0.009)
+        .map(c => {
+          const balance = Math.round(bal.get(c.id) * 100) / 100
+          return { ...c, balance, hasGst: gstById.has(c.id), ...splitBalance(balance, gstById.get(c.id) || 0) }
+        })
+        // With GST, also keep a client who still owes on one side while the total is zero or less.
+        .filter(c => c.balance > 0.009 || (c.hasGst && (c.gst > 0.009 || c.normal > 0.009)))
         .sort((a, b) => b.balance - a.balance))
 
       // Short term (needs 24_client_category.sql and 25_short_term_paid.sql)
@@ -117,7 +138,14 @@ export default function Outstanding() {
     return [...m.values()].sort((a, b) => b.total - a.total)
   }, [shortBills, fromDate, toDate])
 
-  const ledgerTotal = ledger.reduce((s, c) => s + c.balance, 0)
+  const ledgerTotal = Math.round(ledger.reduce((s, c) => s + c.balance, 0) * 100) / 100
+  const anyGst = ledger.some(c => c.hasGst)
+  const ledgerSplit = splitBalance(ledgerTotal, ledger.reduce((s, c) => s + c.gst, 0))
+  const sideKey = anyGst ? { NORMAL: 'normal', GST: 'gst' }[side] : undefined
+  const shownLedger = sideKey
+    ? ledger.filter(c => Math.abs(c[sideKey]) > 0.009).sort((a, b) => b[sideKey] - a[sideKey])
+    : ledger
+  const shownTotal = sideKey ? ledgerSplit[sideKey] : ledgerTotal
   const shortTotal = shortGroups.reduce((s, g) => s + g.total, 0)
   // Grand total: all ledger balances + every unpaid Short term bill (ignores the date filter).
   const shortAllTotal = shortBills.reduce((s, b) => s + (Number(b.grand_total) || 0), 0)
@@ -178,23 +206,45 @@ export default function Outstanding() {
             {/* ── Ledger ── */}
             {tab === 'LEDGER' && (<>
             <div style={sectionHead}>
-              <div style={{ fontWeight: 700, fontSize: 17 }}>Ledger clients <span style={{ fontWeight: 400, fontSize: 13, color: 'var(--text-muted)' }}>({ledger.length})</span></div>
-              <div style={{ fontWeight: 700 }}>₹{money(ledgerTotal)}</div>
+              <div style={{ fontWeight: 700, fontSize: 17 }}>Ledger clients <span style={{ fontWeight: 400, fontSize: 13, color: 'var(--text-muted)' }}>({shownLedger.length})</span></div>
+              <div style={{ fontWeight: 700 }}>₹{sideText(shownTotal)}</div>
             </div>
-            {ledger.length === 0 ? (
-              <div style={{ ...box, color: 'var(--text-muted)' }}>No ledger client has an outstanding balance.</div>
+            {gstNote && <div style={{ ...box, color: '#b45309', marginBottom: 8, fontSize: 13 }}>{gstNote}</div>}
+            {anyGst && (<>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
+                {[['Normal', ledgerSplit.normal, undefined], ['GST', ledgerSplit.gst, '#1e40af']].map(([label, value, color]) => (
+                  <div key={label} style={{ ...box, padding: '8px 12px' }}>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{label}</div>
+                    <div style={{ fontWeight: 700, fontSize: 16, color }}>₹{sideText(value)}</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                {[['ALL', 'All'], ['NORMAL', 'Normal'], ['GST', 'GST']].map(([val, label]) => (
+                  <button key={val} type="button" onClick={() => setSide(val)} aria-pressed={side === val}
+                    className={`btn btn-sm ${side === val ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ flex: 1, ...(side === val ? {} : { border: '1px solid var(--border, #cbd5e1)' }) }}>{label}</button>
+                ))}
+              </div>
+            </>)}
+            {shownLedger.length === 0 ? (
+              <div style={{ ...box, color: 'var(--text-muted)' }}>No ledger client has an outstanding balance{sideKey ? ' on this side' : ''}.</div>
             ) : (
               <div style={{ ...box, padding: 0 }}>
-                {ledger.map((c, i) => (
+                {shownLedger.map((c, i) => {
+                  const value = sideKey ? c[sideKey] : c.balance
+                  return (
                   <div key={c.id} onClick={() => navigate(`/${activePlatform}/clients/${c.id}/statement`)}
                     style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '10px 12px', cursor: 'pointer', borderTop: i ? '1px solid #f1f5f9' : 'none' }}>
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 600 }}>{c.name}</div>
                       {c.party_code && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{c.party_code}</div>}
+                      {c.hasGst && !sideKey && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Normal ₹{sideText(c.normal)} · <span style={{ color: '#1e40af' }}>GST ₹{sideText(c.gst)}</span></div>}
                     </div>
-                    <div style={{ fontWeight: 700, whiteSpace: 'nowrap', color: '#b91c1c' }}>₹{money(c.balance)}</div>
+                    <div style={{ fontWeight: 700, whiteSpace: 'nowrap', color: value < 0 ? '#15803d' : '#b91c1c' }}>₹{sideText(value)}</div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
 

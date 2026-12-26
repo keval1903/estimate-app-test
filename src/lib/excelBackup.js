@@ -1,3 +1,5 @@
+import { gstBalance, splitBalance } from './gstSplit.js'
+
 // All rows of a query. One request returns at most 1000 rows, so a bigger table has to be read in
 // parts. An error stops the backup instead of quietly leaving rows out.
 async function fetchAll(build) {
@@ -41,6 +43,19 @@ export async function generateExcelWorkbook(supabase, activePlatform) {
         .eq('platform', plat)
         .order('bill_number', { ascending: false }).order('id'))
 
+      // GST items, only for the Normal / GST split (CCAI). Without 34_item_gst.sql: no split columns.
+      let gstItemsById = null
+      if (plat === 'ccai') {
+        try {
+          const gstItems = await fetchAll(() => supabase
+            .from('estimate_items').select('id, estimate_id, amount, gst_included').eq('gst_included', true).order('id'))
+          gstItemsById = {}
+          for (const it of gstItems) (gstItemsById[it.estimate_id] = gstItemsById[it.estimate_id] || []).push(it)
+        } catch (e) {
+          if (e?.code !== '42703' && !/gst_included/.test(e?.message || '')) throw e
+        }
+      }
+
       const clientMap = new Map((clients || []).map(c => [c.id, c.name]))
 
       // Build Sheet 1: Client Ledger Balances
@@ -69,6 +84,9 @@ export async function generateExcelWorkbook(supabase, activePlatform) {
         if (netBalance > 0) status = 'Dr (Due)'
         if (netBalance < 0) status = 'Cr (Advance)'
 
+        // Minus = advance on that side.
+        const split = gstItemsById && splitBalance(netBalance, gstBalance({ client: c, estimates: clientEsts, itemsById: gstItemsById, payments: clientPayments }).gst)
+
         return {
           'Client Name': c.name || 'Unnamed',
           'Mobile': c.mobile || '-',
@@ -76,7 +94,11 @@ export async function generateExcelWorkbook(supabase, activePlatform) {
           'Total Bills / Debit (₹)': totalDebit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
           'Total Paid / Credit (₹)': totalCredit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
           'Net Outstanding Balance (₹)': Math.abs(netBalance).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-          'Status': status
+          'Status': status,
+          ...(split ? {
+            'Normal Outstanding (₹)': split.normal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+            'GST Outstanding (₹)': split.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+          } : {})
         }
       })
 
@@ -101,7 +123,8 @@ export async function generateExcelWorkbook(supabase, activePlatform) {
         'Client Name': clientMap.get(p.client_id) || 'Unknown Client',
         'Amount (₹)': Number(p.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
         'Payment Mode': p.payment_mode || 'CASH',
-        'Description / Ref': p.description || '-'
+        'Description / Ref': p.description || '-',
+        ...(gstItemsById ? { 'GST Part (₹)': Number(p.gst_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) } : {})
       }))
 
       const wsClients = XLSX.utils.json_to_sheet(clientRows.length > 0 ? clientRows : [{ 'Info': 'No clients found' }])
