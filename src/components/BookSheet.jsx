@@ -7,6 +7,7 @@ import { GstTag, GstOutstanding } from './GstSplit.jsx'
 import { SignatureOnLine } from './DeliverySignature.jsx'
 import { signedNameText } from '../lib/signature'
 import { paymentLabel, paymentRemark } from '../lib/paymentLabel'
+import PaymentLabel, { FINAL_TOTAL_COLOR } from './PaymentLabel.jsx'
 
 const money = n => {
   const v = Number(n) || 0
@@ -58,6 +59,7 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
   const lastDate = dated[dated.length - 1]?.date
   const canEditName = !locked && onSaveReceivedBy
 
+  const finalTotal = sheet.lines.map(l => l.type).lastIndexOf('TOTAL')
   const out = []
   let prevRow = null
   sheet.lines.forEach((l, idx) => {
@@ -75,7 +77,7 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
           <td style={cell} /><td style={cell} />
           <td style={cell}>Total</td>
           <td style={num} /><td style={num} />
-          <td style={num}>{money(l.balance)}</td>
+          <td style={idx === finalTotal ? { ...num, background: FINAL_TOTAL_COLOR } : num}>{money(l.balance)}</td>
         </tr>
       )
       return
@@ -114,7 +116,7 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
         <td style={{ ...cell, textAlign: 'center' }}>{isItem ? l.srNo : ''}</td>
         <td style={cell}>{date}</td>
         <td style={{ ...cell, ...(l.type === 'DELETED_BILL' || l.isDeleted ? { color: '#991b1b' } : {}), ...(l.type === 'CORRECTION' ? { fontStyle: 'italic' } : {}), ...(l.type === 'PAYMENT' && paymentRemark(l) ? { whiteSpace: 'normal', overflowWrap: 'break-word' } : {}) }}>
-          {lineLabel(l)}
+          {l.type === 'PAYMENT' ? <PaymentLabel payment={l} /> : lineLabel(l)}
           <GstTag amount={l.amount} gst={l.gst} />
           {onEditPayment && !locked && (l.type === 'PAYMENT' || l.type === 'MANUAL_DEBIT') && (
             <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 6, padding: '0 4px', fontSize: 11, lineHeight: 1.2, minHeight: 0 }}
