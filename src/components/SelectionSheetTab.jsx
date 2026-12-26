@@ -72,6 +72,19 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
   const [activeSheetCodeDropdown, setActiveSheetCodeDropdown] = useState(null)
   const [highlightedSheetCodeIndex, setHighlightedSheetCodeIndex] = useState(-1)
 
+  // Room list: show every room when the box is opened; filter only once the user types.
+  const [roomTyped, setRoomTyped] = useState(false)
+  const roomOptions = value => (roomTyped && value)
+    ? ROOM_TYPES.filter(rt => rt.toLowerCase().includes(value.toLowerCase()))
+    : ROOM_TYPES
+  const roomCloseTimer = useRef(null)
+  function openRoomDropdown(i) {
+    clearTimeout(roomCloseTimer.current)
+    setRoomTyped(false)
+    setActiveRoomDropdown(i)
+    setHighlightedDropdownIndex(-1)
+  }
+
   useEffect(() => {
     async function loadProducts() {
       if (!activePlatform) return
@@ -186,6 +199,11 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
     const newData = [...currentTableData, { roomType: '', sheetCode: '', remark: '', qty: '' }]
     if (onTableUpdate) onTableUpdate(newData)
   }
+
+  // The table scrolls sideways, which cuts off anything hanging below it. Make room under
+  // the table while a list is open near the bottom, so the last rows show their list too.
+  const rowsBelow = active => active === null ? Infinity : currentTableData.length - 1 - active
+  const listSpace = rowsBelow(activeSheetCodeDropdown) < 6 ? 280 : rowsBelow(activeRoomDropdown) < 4 ? 170 : 0
 
   const isTableEmpty = currentTableData.every(row => !row.roomType && !row.sheetCode && !row.remark && !row.qty)
 
@@ -553,7 +571,7 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
         
         {/* The Structured Table */}
         {(!isTableEmpty || isEditing) && (
-          <div className="selection-sheet-table-wrapper" style={{ padding: '1rem 1rem 0 1rem', overflowX: 'auto' }}>
+          <div className="selection-sheet-table-wrapper" style={{ padding: `1rem 1rem ${listSpace}px 1rem`, overflowX: 'auto', flexShrink: 0 }}>
             <table style={{ width: '100%', minWidth: '550px', borderCollapse: 'collapse', marginBottom: '1rem', border: '1px solid #e2e8f0' }}>
             <thead>
               <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0' }}>
@@ -575,16 +593,20 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                           value={row.roomType} 
                           onChange={e => {
                             handleTableChange(i, 'roomType', e.target.value)
-                            setHighlightedDropdownIndex(-1)
-                          }}
-                          onFocus={() => {
+                            setRoomTyped(true)
                             setActiveRoomDropdown(i)
                             setHighlightedDropdownIndex(-1)
                           }}
-                          onBlur={() => setTimeout(() => setActiveRoomDropdown(null), 200)}
+                          onFocus={() => openRoomDropdown(i)}
+                          // Tapping a box that is already selected gives no focus event, so open it here too.
+                          onClick={() => { if (activeRoomDropdown !== i) openRoomDropdown(i) }}
+                          // Close only this row's list, never one just opened in another row.
+                          onBlur={() => {
+                            roomCloseTimer.current = setTimeout(() => setActiveRoomDropdown(cur => cur === i ? null : cur), 200)
+                          }}
                           onKeyDown={(e) => {
                             if (activeRoomDropdown !== i) return
-                            const options = ROOM_TYPES.filter(rt => !row.roomType || rt.toLowerCase().includes(row.roomType.toLowerCase()))
+                            const options = roomOptions(row.roomType)
                             
                             if (e.key === 'Escape') {
                               setActiveRoomDropdown(null)
@@ -599,7 +621,7 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                               e.preventDefault() // prevent jumping to next field immediately
                               if (highlightedDropdownIndex >= 0 && highlightedDropdownIndex < options.length) {
                                 handleTableChange(i, 'roomType', options[highlightedDropdownIndex])
-                              } else if (options.length > 0) {
+                              } else if (options.length > 0 && (roomTyped || !row.roomType)) {
                                 handleTableChange(i, 'roomType', options[0])
                               }
                               setActiveRoomDropdown(null)
@@ -608,7 +630,7 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                           style={{ width: '100%', padding: '0.4rem', border: '1px solid #cbd5e1', borderRadius: '4px', boxSizing: 'border-box' }}
                           placeholder="Select or type..."
                         />
-                        {activeRoomDropdown === i && (
+                        {activeRoomDropdown === i && roomOptions(row.roomType).length > 0 && (
                           <div style={{
                             position: 'absolute', top: '100%', left: 0,
                             minWidth: '100%', width: 'max-content',
@@ -616,7 +638,7 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                             borderRadius: 4, zIndex: 50, maxHeight: 150, overflowY: 'auto',
                             boxShadow: '0 4px 6px -1px rgba(0,0,0,0.1)', marginTop: 4
                           }}>
-                            {ROOM_TYPES.filter(rt => !row.roomType || rt.toLowerCase().includes(row.roomType.toLowerCase())).map((rt, optIdx) => (
+                            {roomOptions(row.roomType).map((rt, optIdx) => (
                                 <div 
                                   key={rt} 
                                   style={{ 
@@ -659,7 +681,10 @@ const SelectionSheetTab = forwardRef(({ initialContent, tableData, clientName, s
                           onFocus={() => {
                             if (row.sheetCode.trim()) setActiveSheetCodeDropdown(i);
                           }}
-                          onBlur={() => setTimeout(() => setActiveSheetCodeDropdown(null), 200)}
+                          onClick={() => {
+                            if (row.sheetCode.trim() && activeSheetCodeDropdown !== i) setActiveSheetCodeDropdown(i);
+                          }}
+                          onBlur={() => setTimeout(() => setActiveSheetCodeDropdown(cur => cur === i ? null : cur), 200)}
                           style={{ width: '100%', padding: '0.4rem', border: '1px solid #cbd5e1', borderRadius: '4px', boxSizing: 'border-box', resize: 'none', overflow: 'hidden', font: 'inherit', lineHeight: 1.3, display: 'block' }}
                           placeholder="Sheet Code"
                         />
