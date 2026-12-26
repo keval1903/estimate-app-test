@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { itemIsGst, billGstAmount, gstBalance, splitBalance, paymentGstPart } from '../src/lib/gstSplit.js'
+import { itemIsGst, billGstAmount, gstBalance, splitBalance, paymentGstPart, paymentKind } from '../src/lib/gstSplit.js'
 import { buildStatement } from '../src/lib/statementCalc.js'
 
 const item = (amount, gst) => ({ amount, gst_included: gst })
@@ -116,4 +116,11 @@ test('2,000 random clients: Normal and GST, each summed on its own, equal the le
     assert.ok(near(s.normal + s.gst, total), `adds up #${n}`)
     assert.ok(near(s.normal, normal), `normal #${n}: ${s.normal} vs ${normal}`)
   }
+})
+
+test('a saved payment opens with the choice that was made', () => {
+  assert.equal(paymentKind({ amount: 500, gst_amount: null }), 'NORMAL')
+  assert.equal(paymentKind({ amount: '500.00', gst_amount: '500.00' }), 'GST')
+  assert.equal(paymentKind({ amount: 500, gst_amount: 200 }), 'SPLIT')
+  assert.equal(paymentKind({ amount: -500, gst_amount: -500 }), 'GST')
 })

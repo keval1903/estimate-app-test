@@ -9,6 +9,7 @@
 //   - clients.ledger_sheet_enabled (admin only)
 //   - clients.party_code           (admin only, set once then locked by the database)
 //   - payments (Add / Edit Payment, same fields as ClientLedger's payment form)
+//   - clients.opening_balance_gst  (admin only, CCAI: GST part of the opening balance)
 // The statement is always shown as book sheets: fixed numbered pages (src/lib/ledgerBook.js),
 // or, with a date filter, every entry of those dates on one sheet.
 import { useState, useEffect, useMemo, useRef } from 'react'
@@ -22,6 +23,7 @@ import { formatBillNumber } from '../lib/formatters'
 import { buildStatement } from '../lib/statementCalc'
 import { computeBook, historyStartAnchor, sheetLabel, rowNeedsItems } from '../lib/ledgerBook'
 import BookSheet from '../components/BookSheet.jsx'
+import PaymentGstField, { usePaymentGst } from '../components/PaymentGstField.jsx'
 
 const PIECE_TYPES = ['SQFT', 'INCH', 'FEET']
 const EST_COLUMNS = 'id, bill_number, bill_date, type, grand_total, is_archived, created_at, site_name'
@@ -109,6 +111,8 @@ export default function ClientStatement() {
   const [payMode, setPayMode] = useState('Cash')
   const [payDesc, setPayDesc] = useState('Payment Received')
   const [paySaving, setPaySaving] = useState(false)
+  const payGst = usePaymentGst(activePlatform, id) // Normal / GST / Split, only for clients with GST
+  const [openingGst, setOpeningGst] = useState('')
 
   const isAdmin = role === 'ADMIN'
   const isStaff = role === 'ADMIN' || role === 'STAFF'
@@ -142,6 +146,7 @@ export default function ClientStatement() {
           .select('*').eq('client_id', id).eq('platform', activePlatform).order('id'))
         if (cancelled) return
         setClient(c)
+        setOpeningGst(Number(c.opening_balance_gst) ? String(Number(c.opening_balance_gst)) : '')
         setCodeInput(c.party_code || suggestPartyCode(c.company_name || c.name))
         setEstimates(est)
         setPayments(pay)
@@ -168,6 +173,9 @@ export default function ClientStatement() {
   }, [client, estimates, payments, fromDate, toDate])
 
   const rows = useMemo(() => statement?.rows || [], [statement])
+
+  // Full outstanding now, whatever dates are chosen (shown in the payment form).
+  const fullBalance = useMemo(() => client ? buildStatement({ client, estimates, payments }).closingBalance : 0, [client, estimates, payments])
 
   const receivedBy = useMemo(() => {
     const m = {}
@@ -290,6 +298,20 @@ export default function ClientStatement() {
     showToast(next ? 'Statement turned ON for this client' : 'Statement turned OFF for this client')
   }
 
+  async function saveOpeningGst() {
+    if (!isAdmin || !client) return
+    const value = openingGst.trim() === '' ? 0 : Number(openingGst)
+    if (!Number.isFinite(value)) { showToast('Enter a valid GST amount', 'error'); return }
+    const gst = Math.round(value * 100) / 100
+    setSavingSetting(true)
+    const { error: uErr } = await supabase.from('clients')
+      .update({ opening_balance_gst: gst }).eq('id', client.id).eq('platform', activePlatform)
+    setSavingSetting(false)
+    if (uErr) { showToast('Could not save: ' + uErr.message, 'error', 4000); return }
+    setClient(c => ({ ...c, opening_balance_gst: gst }))
+    showToast('GST part of opening balance saved ✓')
+  }
+
   // Which other party (same platform) already uses this code, if any.
   async function findPartyWithCode(code) {
     const { data, error: qErr } = await supabase.from('clients').select('name')
@@ -353,12 +375,15 @@ export default function ClientStatement() {
   async function handleAddPayment(e) {
     e.preventDefault()
     if (!payAmount || paySaving) return
+    const gstPart = payGst.resolve(payAmount)
+    if (gstPart.error) return // shown in the form
     setPaySaving(true)
     const fields = {
       payment_date: payDate,
       amount: payAmount,
       payment_mode: payMode,
-      description: payDesc
+      description: payDesc,
+      ...gstPart.fields
     }
     const { error: pErr } = editPaymentId
       // Edit: only the form's fields change; reference number etc. are kept.
@@ -386,6 +411,7 @@ export default function ClientStatement() {
     setPayAmount('')
     setPayMode('Cash')
     setPayDesc('Payment Received')
+    payGst.start()
     setShowPay(true)
   }
 
@@ -397,6 +423,7 @@ export default function ClientStatement() {
     setPayAmount(p.amount ?? '')
     setPayMode(p.payment_mode || 'Cash')
     setPayDesc(p.description || '')
+    payGst.start(p)
     setShowPay(true)
   }
 
@@ -594,6 +621,13 @@ export default function ClientStatement() {
                 )}
               </span>
             )}
+            {activePlatform === 'ccai' && 'opening_balance_gst' in client && (Number(client.opening_balance) !== 0 || Number(client.opening_balance_gst) !== 0) && (
+              <span style={{ flexBasis: '100%', display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', fontSize: 13 }}>
+                GST part of opening balance ₹{money(client.opening_balance)}
+                <input type="number" step="0.01" inputMode="decimal" placeholder="0" value={openingGst} onChange={e => setOpeningGst(e.target.value)} aria-label="GST part of opening balance" style={{ width: 110, padding: '4px 6px' }} />
+                <button className="btn btn-sm btn-primary" disabled={savingSetting || (Number(openingGst) || 0) === (Number(client.opening_balance_gst) || 0)} onClick={saveOpeningGst} style={{ margin: 0 }}>Save</button>
+              </span>
+            )}
           </div>
         )}
 
@@ -696,6 +730,7 @@ export default function ClientStatement() {
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Amount (₹)</label>
                 <input type="number" step="0.01" value={payAmount} onChange={e => setPayAmount(e.target.value)} required autoFocus style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: 4 }} />
               </div>
+              <PaymentGstField {...payGst.props} amount={payAmount} balance={fullBalance} />
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Payment Mode</label>
                 <select value={payMode} onChange={e => setPayMode(e.target.value)} style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: 4 }}>

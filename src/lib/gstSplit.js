@@ -87,3 +87,10 @@ export function paymentGstPart(kind, amount, gstPart) {
   }
   return { gstAmount: null, error: 'Choose Normal, GST or Split' }
 }
+
+/** What was picked for a saved payment. A payment with no GST part saved counts as Normal. */
+export function paymentKind(payment) {
+  const part = round2(num(payment?.gst_amount))
+  if (part === 0) return 'NORMAL'
+  return part === round2(num(payment.amount)) ? 'GST' : 'SPLIT'
+}
