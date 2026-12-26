@@ -1,7 +1,7 @@
 // Outstanding list: Ledger clients and Short term clients, in two sections on one page.
 //   Ledger:     balance = opening balance + estimates − returns − payments
 //               (same sum as the Clients & Ledger page). Only clients who owe money are listed.
-//               CCAI: split into Normal and GST for clients who have GST (34_item_gst.sql).
+//               Split into Normal and GST for clients who have GST (34_item_gst.sql).
 //   Short term: every Short term estimate not yet marked paid, grouped by client name.
 //               "Mark paid" sets estimates.short_term_paid_at (25_short_term_paid.sql).
 import { useState, useEffect, useMemo } from 'react'
@@ -81,14 +81,12 @@ export default function Outstanding() {
       // GST side per client. If it cannot be read, the page shows full balances as before.
       const gstById = new Map()
       setGstNote('')
-      if (activePlatform === 'ccai') {
-        try {
-          const g = await fetchAll(() => supabase.rpc('client_gst_balances', { p_platform: activePlatform }).order('client_id'))
-          for (const x of g) gstById.set(x.client_id, Number(x.gst_balance) || 0)
-        } catch (e) {
-          console.error('GST split:', e)
-          if (e.code !== 'PGRST202' && e.code !== '42883') setGstNote('Could not load the Normal / GST split. Balances below are the full amounts.')
-        }
+      try {
+        const g = await fetchAll(() => supabase.rpc('client_gst_balances', { p_platform: activePlatform }).order('client_id'))
+        for (const x of g) gstById.set(x.client_id, Number(x.gst_balance) || 0)
+      } catch (e) {
+        console.error('GST split:', e)
+        if (e.code !== 'PGRST202' && e.code !== '42883') setGstNote('Could not load the Normal / GST split. Balances below are the full amounts.')
       }
       setLedger(clients
         .map(c => {

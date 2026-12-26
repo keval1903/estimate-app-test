@@ -12,3 +12,10 @@ export function paymentLabel(p) {
   if (!p.paymentMode) return [p.description || 'Payment', p.reference].filter(Boolean).join(' · ')
   return [p.paymentMode, p.reference, paymentRemark(p)].filter(Boolean).join(' · ')
 }
+
+/** The same label in two parts, so only the payment method is coloured on the statement. */
+export function paymentLabelParts(p) {
+  const label = paymentLabel(p)
+  const method = p.paymentMode && clean(p.paymentMode).toLowerCase() !== 'adjustment' ? p.paymentMode : ''
+  return { method, rest: label.slice(method.length) }
+}

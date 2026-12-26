@@ -1,4 +1,5 @@
-// Signature of the person taking delivery, on the bill screen (estimates only).
+// Signature of the person taking delivery, on the bill screen (estimates and quotations).
+// Signed on a quotation, it stays with the bill when that is dispatched and becomes an estimate.
 // Saved on its own after the bill exists, so it can never block or change a bill.
 // Never part of the bill's own print, PDF or image. Hidden until 33_delivery_signatures.sql is run.
 import { useEffect, useState } from 'react'
@@ -100,7 +101,7 @@ export default function DeliverySignature({ estimate, items, platform, isAdmin, 
         <button className="btn btn-primary btn-sm" onClick={openPad}>✍ Take signature</button>
       )}
       {open && (
-        <SignaturePad title={`Estimate #${formatBillNumber(estimate.bill_number)}`}
+        <SignaturePad title={`${estimate.type === 'QUOTATION' ? 'Quotation' : 'Estimate'} #${formatBillNumber(estimate.bill_number)}`}
           summary={`${items.length} item${items.length === 1 ? '' : 's'} · ${Math.round(totalNos * 100) / 100} pieces/units`}
           initialName={same(deliveredTo, estimate.site_name) ? '' : deliveredTo}
           suggestions={names} onSave={save} onClose={() => setOpen(false)} />

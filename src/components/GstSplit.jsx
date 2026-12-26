@@ -1,5 +1,6 @@
 // Small pieces for the GST split on statement sheets. Part of what the party sees.
 import { splitBalance } from '../lib/gstSplit'
+import { FINAL_COLOR } from './PaymentLabel.jsx'
 
 const money = n => {
   const v = Number(n) || 0
@@ -24,7 +25,7 @@ export function GstOutstanding({ total, gst }) {
   const row = (label, value, bold) => (
     <tr style={bold ? { background: '#f8fafc', fontWeight: 700 } : {}}>
       <td style={cell}>{label}</td>
-      <td style={{ ...cell, textAlign: 'right', whiteSpace: 'nowrap' }}>{sideText(value)}</td>
+      <td style={{ ...cell, textAlign: 'right', whiteSpace: 'nowrap', ...(bold ? { background: FINAL_COLOR } : {}) }}>{sideText(value)}</td>
     </tr>
   )
   return (

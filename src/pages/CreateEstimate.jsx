@@ -728,20 +728,20 @@ export default function CreateEstimate() {
     showToast('Unsaved draft discarded')
   }
 
-  // ── Item-wise GST (CCAI ledger clients) ──
+  // ── Item-wise GST (ledger clients) ──
   // A ticked item has GST inside its typed rate, so rate, amount and total never change.
   // The tick shows only once 34_item_gst.sql is in the database: editing a bill deletes and
   // re-inserts its items, and an unknown column would make that insert fail.
   const [gstTickReady, setGstTickReady] = useState(false)
   const isLedgerBill = clientCategory === 'LEDGER'
   useEffect(() => {
-    if (activePlatform !== 'ccai' || !isLedgerBill || gstTickReady) return
+    if (!isLedgerBill || gstTickReady) return
     let live = true
     supabase.from('estimate_items').select('gst_included').limit(1)
       .then(({ error }) => { if (live && !error) setGstTickReady(true) })
     return () => { live = false }
-  }, [activePlatform, isLedgerBill, gstTickReady])
-  const showGstTick = activePlatform === 'ccai' && isLedgerBill && gstTickReady
+  }, [isLedgerBill, gstTickReady])
+  const showGstTick = isLedgerBill && gstTickReady
   const hasGstItems = isLedgerBill && items.some(itemIsGst)
   // GST is already in the ticked rates, so the whole-bill GST % is not applied on such a bill.
   const billGstPercent = hasGstItems ? 0 : (parseFloat(gstPercent) || 0)

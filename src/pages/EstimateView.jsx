@@ -620,7 +620,7 @@ export default function EstimateView() {
         </button>
       </div>
 
-      {estimate.type === 'ESTIMATE' && (
+      {(estimate.type === 'ESTIMATE' || estimate.type === 'QUOTATION') && (
         <DeliverySignature estimate={estimate} items={items} platform={activePlatform} isAdmin={role === 'ADMIN'} showToast={showToast} />
       )}
 
