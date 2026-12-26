@@ -1,3 +1,15 @@
+// All rows of a query. One request returns at most 1000 rows, so a bigger table has to be read in
+// parts. An error stops the backup instead of quietly leaving rows out.
+async function fetchAll(build) {
+  const out = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await build().range(from, from + 999)
+    if (error) throw error
+    out.push(...(data || []))
+    if (!data || data.length < 1000) return out
+  }
+}
+
 export async function generateExcelWorkbook(supabase, activePlatform) {
   try {
     const XLSX = await import('xlsx')
@@ -9,25 +21,25 @@ export async function generateExcelWorkbook(supabase, activePlatform) {
       const platPrefix = activePlatform ? '' : `${plat.toUpperCase()} `
 
       // 1. Fetch Clients
-      const { data: clients } = await supabase
+      const clients = await fetchAll(() => supabase
         .from('clients')
         .select('*')
         .eq('platform', plat)
-        .order('name', { ascending: true })
+        .order('name', { ascending: true }).order('id'))
 
       // 2. Fetch Payments (table: 'payments')
-      const { data: payments } = await supabase
+      const payments = await fetchAll(() => supabase
         .from('payments')
         .select('*')
         .eq('platform', plat)
-        .order('payment_date', { ascending: false })
+        .order('payment_date', { ascending: false }).order('id'))
 
       // 3. Fetch Estimates & Returns
-      const { data: estimates } = await supabase
+      const estimates = await fetchAll(() => supabase
         .from('estimates')
         .select('*')
         .eq('platform', plat)
-        .order('bill_number', { ascending: false })
+        .order('bill_number', { ascending: false }).order('id'))
 
       const clientMap = new Map((clients || []).map(c => [c.id, c.name]))
 
