@@ -26,6 +26,8 @@ import BookSheet from '../components/BookSheet.jsx'
 import PaymentGstField, { usePaymentGst } from '../components/PaymentGstField.jsx'
 import { GstTag, GstOutstanding, sideText } from '../components/GstSplit.jsx'
 import { itemIsGst, splitBalance } from '../lib/gstSplit'
+import { SignatureOnLine } from '../components/DeliverySignature.jsx'
+import { signedNameText, signatureTableMissing } from '../lib/signature'
 
 const PIECE_TYPES = ['SQFT', 'INCH', 'FEET']
 const EST_COLUMNS = 'id, bill_number, bill_date, type, grand_total, is_archived, created_at, site_name'
@@ -295,6 +297,40 @@ export default function ClientStatement() {
   const sheetIdx = sheets.length ? Math.min(bookIdx ?? sheets.length - 1, sheets.length - 1) : -1
   const bookSheet = sheetIdx >= 0 ? sheets[sheetIdx] : null
 
+  // ── Signatures of the bills on the sheet being shown ──
+  const [signatures, setSignatures] = useState({}) // estimate id → signature, or null when not signed
+  const [sigNote, setSigNote] = useState('')
+  const shownBillKey = useMemo(() => {
+    const shown = dateFiltered
+      ? (page ? rows.slice(page.start, page.end) : []).filter(isExpandableBill)
+      : (bookSheet?.lines || []).filter(l => l.type === 'NAME')
+    return [...new Set(shown.map(x => x.ref))].filter(ref => receivedBy[ref]).join(',')
+  }, [dateFiltered, page, rows, bookSheet, receivedBy])
+  const signaturesReady = !shownBillKey || shownBillKey.split(',').every(ref => ref in signatures)
+
+  useEffect(() => {
+    const missing = shownBillKey ? shownBillKey.split(',').filter(ref => !(ref in signatures)) : []
+    if (!missing.length || !allowed) return
+    let cancelled = false
+    async function loadSignatures() {
+      const next = Object.fromEntries(missing.map(ref => [ref, null]))
+      for (let i = 0; i < missing.length; i += 100) {
+        const { data, error: sErr } = await supabase.from('estimate_signatures')
+          .select('estimate_id, signer_name, image, items_snapshot').in('estimate_id', missing.slice(i, i + 100))
+        if (sErr) {
+          // Table not created yet (33_delivery_signatures.sql not run): no signatures, nothing to say.
+          if (!cancelled && !signatureTableMissing(sErr)) setSigNote('Could not load signatures. Refresh the page before sharing.')
+          break
+        }
+        for (const s of data || []) next[s.estimate_id] = s
+      }
+      if (!cancelled) setSignatures(prev => ({ ...prev, ...next }))
+    }
+    loadSignatures()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownBillKey, allowed])
+
   // ── Writes ──
   async function saveReceivedBy(estimateId, rawName) {
     const name = String(rawName || '').trim().toUpperCase() || null
@@ -458,6 +494,7 @@ export default function ClientStatement() {
   async function renderSheetCanvas(scale) {
     const { default: html2canvas } = await import('html2canvas')
     const el = sheetRef.current
+    await Promise.all([...el.querySelectorAll('img')].map(img => img.decode?.().catch(() => {})))
     const oldScroll = window.scrollY
     window.scrollTo(0, 0)
     try {
@@ -691,14 +728,15 @@ export default function ClientStatement() {
           </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-          <button className="btn btn-sm" disabled={!!exporting || !sheetReady} onClick={handlePDF}>{exporting === 'pdf' ? '...' : '📄 PDF'}</button>
-          <button className="btn btn-sm" disabled={!!exporting || !sheetReady} onClick={handleImage}>{exporting === 'img' ? '...' : '🖼️ Image'}</button>
-          <button className="btn btn-whatsapp btn-sm" disabled={!!exporting || !sheetReady} onClick={handleWhatsApp}>{exporting === 'whatsapp' ? '...' : '💬 WhatsApp'}</button>
+          <button className="btn btn-sm" disabled={!!exporting || !sheetReady || !signaturesReady} onClick={handlePDF}>{exporting === 'pdf' ? '...' : '📄 PDF'}</button>
+          <button className="btn btn-sm" disabled={!!exporting || !sheetReady || !signaturesReady} onClick={handleImage}>{exporting === 'img' ? '...' : '🖼️ Image'}</button>
+          <button className="btn btn-whatsapp btn-sm" disabled={!!exporting || !sheetReady || !signaturesReady} onClick={handleWhatsApp}>{exporting === 'whatsapp' ? '...' : '💬 WhatsApp'}</button>
           <button className="btn btn-sm btn-primary" style={{ margin: 0 }} onClick={openAddPayment}>+ Add Payment</button>
           <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>Shares the sheet below exactly as shown.</span>
         </div>
 
         {error && <div style={{ color: 'var(--danger-color)', marginBottom: 8 }}>{error}</div>}
+        {sigNote && <div style={{ color: '#b45309', fontSize: 13, marginBottom: 8 }}>{sigNote}</div>}
 
         {bookView ? (
           !sheetReady ? (
@@ -709,6 +747,8 @@ export default function ClientStatement() {
                 client={client}
                 sheet={bookSheet}
                 locked={false}
+                signatures={signatures}
+                itemsById={itemsById}
                 receivedBy={receivedBy}
                 nameSuggestions={nameSuggestions}
                 onOpenBill={ref => navigate(`/${activePlatform}/estimate/view/${ref}`)}
@@ -728,6 +768,7 @@ export default function ClientStatement() {
               closingBalance={sheetClosing}
               closingGst={sheetGst}
               itemsById={itemsById}
+              signatures={signatures}
               receivedBy={receivedBy}
               nameSuggestions={nameSuggestions}
               onOpenBill={ref => navigate(`/${activePlatform}/estimate/view/${ref}`)}
@@ -823,7 +864,7 @@ function ReceivedByEditor({ initial, suggestions, onSave, onCancel }) {
 // The sheet itself: what the party sees. No summary boxes, filters or buttons.
 // Edit controls carry the `no-export` class and are skipped when exporting.
 // `onOpenBill` / `onSaveReceivedBy` are optional.
-export function StatementSheet({ client, rows, oldBalance, closingBalance, closingGst = null, itemsById, receivedBy = {}, nameSuggestions = [], onOpenBill, onSaveReceivedBy, onEditPayment }) {
+export function StatementSheet({ client, rows, oldBalance, closingBalance, closingGst = null, itemsById, receivedBy = {}, nameSuggestions = [], signatures = {}, onOpenBill, onSaveReceivedBy, onEditPayment }) {
   const [editingName, setEditingName] = useState(null)
   const cell = { border: '1px solid #000', padding: '3px 6px', fontSize: 13, verticalAlign: 'top' }
   const num = { ...cell, textAlign: 'right', whiteSpace: 'nowrap' }
@@ -860,7 +901,8 @@ export function StatementSheet({ client, rows, oldBalance, closingBalance, closi
           <tr key={`${key}-name`}>
             <td style={cell}>{dateCell()}</td>
             <td style={{ ...cell, color: '#be185d', fontWeight: 700 }} colSpan={4}>
-              {name}
+              {signedNameText(name, signatures[r.ref]?.signer_name)}
+              <SignatureOnLine sig={signatures[r.ref]} items={itemsById[r.ref]} />
               {onSaveReceivedBy && (
                 <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 8, padding: '0 6px' }}
                   title="Edit delivery name" onClick={() => setEditingName(r.ref)}>✎</button>

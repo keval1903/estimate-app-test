@@ -10,6 +10,7 @@ import { formatBillNumber, todayIST } from '../lib/formatters'
 import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
 import { linkEstimateSite } from '../lib/siteLink.js'
 import { fetchProductMap } from '../lib/stockUtils.js'
+import DeliverySignature from '../components/DeliverySignature.jsx'
 
 
 function getInternalItemName(item, docType) {
@@ -618,6 +619,10 @@ export default function EstimateView() {
           {exporting === 'whatsapp' ? '...' : '💬 WhatsApp'}
         </button>
       </div>
+
+      {estimate.type === 'ESTIMATE' && (
+        <DeliverySignature estimate={estimate} items={items} platform={activePlatform} isAdmin={role === 'ADMIN'} showToast={showToast} />
+      )}
 
       {/* ── ESTIMATE PREVIEW ── */}
       <div id="print-area" style={{ padding: '16px 8px 100px', background: 'var(--bg)', display: 'flex', justifyContent: 'center', overflow: 'hidden' }}>
