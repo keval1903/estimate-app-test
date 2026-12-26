@@ -18,7 +18,6 @@ export function usePaymentGst(platform, clientId) {
   const run = useRef(0)
 
   async function check() {
-    if (platform !== 'ccai') { setStatus('no'); return }
     const mine = ++run.current
     setStatus('loading')
     try {

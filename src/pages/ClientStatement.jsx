@@ -9,7 +9,7 @@
 //   - clients.ledger_sheet_enabled (admin only)
 //   - clients.party_code           (admin only, set once then locked by the database)
 //   - payments (Add / Edit Payment, same fields as ClientLedger's payment form)
-//   - clients.opening_balance_gst  (admin only, CCAI: GST part of the opening balance)
+//   - clients.opening_balance_gst  (admin only: GST part of the opening balance)
 // The statement is always shown as book sheets: fixed numbered pages (src/lib/ledgerBook.js),
 // or, with a date filter, every entry of those dates on one sheet.
 import { useState, useEffect, useMemo, useRef } from 'react'
@@ -21,7 +21,7 @@ import { useToast } from '../hooks/useToast.jsx'
 import { supabase } from '../lib/supabase'
 import { formatBillNumber } from '../lib/formatters'
 import { buildStatement } from '../lib/statementCalc'
-import { computeBook, historyStartAnchor, sheetLabel, rowNeedsItems, rowGst } from '../lib/ledgerBook'
+import { computeBook, historyStartAnchor, sheetLabel, rowGst } from '../lib/ledgerBook'
 import BookSheet from '../components/BookSheet.jsx'
 import PaymentGstField, { usePaymentGst } from '../components/PaymentGstField.jsx'
 import { GstTag, GstOutstanding, sideText } from '../components/GstSplit.jsx'
@@ -206,7 +206,7 @@ export default function ClientStatement() {
         .order('estimate_id').order('serial_number').order('id'))
       let data
       try {
-        data = await loadItems(activePlatform === 'ccai' ? `${ITEM_COLUMNS}, gst_included` : ITEM_COLUMNS)
+        data = await loadItems(`${ITEM_COLUMNS}, gst_included`)
       } catch (e) {
         // Column not created yet (34_item_gst.sql not run): carry on without GST ticks.
         if (e?.code !== '42703' && !/gst_included/.test(e?.message || '')) throw e
@@ -263,8 +263,8 @@ export default function ClientStatement() {
     if (!bookMode || !allowed) return
     let cancelled = false
     async function loadBookItems() {
-      // Deleted bills print no items, but their GST part still counts in the split (CCAI).
-      const needed = r => activePlatform === 'ccai' ? r.kind === 'BILL' || r.kind === 'RETURN' : rowNeedsItems(r)
+      // Deleted bills print no items, but their GST part still counts in the split.
+      const needed = r => r.kind === 'BILL' || r.kind === 'RETURN'
       const ids = fullRows.filter(needed).map(r => r.ref)
       if (ids.some(mid => !(mid in itemsRef.current))) setBookLoading(true)
       try {
@@ -683,7 +683,7 @@ export default function ClientStatement() {
                 )}
               </span>
             )}
-            {activePlatform === 'ccai' && 'opening_balance_gst' in client && (Number(client.opening_balance) !== 0 || Number(client.opening_balance_gst) !== 0) && (
+            {'opening_balance_gst' in client && (Number(client.opening_balance) !== 0 || Number(client.opening_balance_gst) !== 0) && (
               <span style={{ flexBasis: '100%', display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', fontSize: 13 }}>
                 GST part of opening balance ₹{money(client.opening_balance)}
                 <input type="number" step="0.01" inputMode="decimal" placeholder="0" value={openingGst} onChange={e => setOpeningGst(e.target.value)} aria-label="GST part of opening balance" style={{ width: 110, padding: '4px 6px' }} />

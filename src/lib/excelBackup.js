@@ -19,6 +19,17 @@ export async function generateExcelWorkbook(supabase, activePlatform) {
 
     const platformsToBackup = activePlatform ? [activePlatform] : ['ccai', 'dc', 'laminea', 'phs']
 
+    // GST items, for the Normal / GST split. Without 34_item_gst.sql: no split columns.
+    let gstItemsById = null
+    try {
+      const gstItems = await fetchAll(() => supabase
+        .from('estimate_items').select('id, estimate_id, amount, gst_included').eq('gst_included', true).order('id'))
+      gstItemsById = {}
+      for (const it of gstItems) (gstItemsById[it.estimate_id] = gstItemsById[it.estimate_id] || []).push(it)
+    } catch (e) {
+      if (e?.code !== '42703' && !/gst_included/.test(e?.message || '')) throw e
+    }
+
     for (const plat of platformsToBackup) {
       const platPrefix = activePlatform ? '' : `${plat.toUpperCase()} `
 
@@ -42,19 +53,6 @@ export async function generateExcelWorkbook(supabase, activePlatform) {
         .select('*')
         .eq('platform', plat)
         .order('bill_number', { ascending: false }).order('id'))
-
-      // GST items, only for the Normal / GST split (CCAI). Without 34_item_gst.sql: no split columns.
-      let gstItemsById = null
-      if (plat === 'ccai') {
-        try {
-          const gstItems = await fetchAll(() => supabase
-            .from('estimate_items').select('id, estimate_id, amount, gst_included').eq('gst_included', true).order('id'))
-          gstItemsById = {}
-          for (const it of gstItems) (gstItemsById[it.estimate_id] = gstItemsById[it.estimate_id] || []).push(it)
-        } catch (e) {
-          if (e?.code !== '42703' && !/gst_included/.test(e?.message || '')) throw e
-        }
-      }
 
       const clientMap = new Map((clients || []).map(c => [c.id, c.name]))
 
