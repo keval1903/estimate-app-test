@@ -7,7 +7,7 @@ import { getMergedUnits } from '../constants/units.js'
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { normalizeSearchQuery } from '../lib/synonyms.js'
 import { useVoiceSearch } from '../hooks/useVoiceSearch.jsx'
-import { buildVoiceIndex, bestVoiceQuery } from '../lib/voiceMatch.js'
+import { buildVoiceIndex, bestVoiceQuery, closestMatches } from '../lib/voiceMatch.js'
 import { useAuth } from '../context/AuthContext'
 import { formatBillNumber } from '../lib/formatters'
 import { useHistory } from '../hooks/useHistory.js'
@@ -397,6 +397,7 @@ export default function CreateEstimate() {
   const [savingProduct, setSavingProduct] = useState(false)
 
   const hideSuggestionsTimer = useRef(null)
+  const [closestOnly, setClosestOnly] = useState(false) // nothing matched: the list shows the closest products
   const voiceIndex = useMemo(() => buildVoiceIndex(searchOptions.map(p => p.display_label || p.product_name)), [searchOptions])
   const { isListening, startListening, stopListening, error: voiceError } = useVoiceSearch({
     onInterim: text => setProductSearch(text),
@@ -766,6 +767,7 @@ export default function CreateEstimate() {
     q = normalizeSearchQuery(q)
 
     if (!q) {
+      setClosestOnly(false)
       setProductSuggestions(searchOptions)
       setSuggestionIdx(-1)
       return
@@ -787,7 +789,10 @@ export default function CreateEstimate() {
         isFuzzyMatch(q.replace(/\s+/g, ''), pLabel)
     })
 
-    setProductSuggestions(rankByMatch(results, q, p => p.display_label || p.product_name))
+    setClosestOnly(results.length === 0)
+    setProductSuggestions(results.length
+      ? rankByMatch(results, q, p => p.display_label || p.product_name)
+      : closestMatches(searchOptions, q, p => p.display_label || p.product_name))
     setSuggestionIdx(-1)
   }, [productSearch, searchOptions])
 
@@ -1033,7 +1038,8 @@ export default function CreateEstimate() {
       setSuggestionIdx(prev => (prev > 0 ? prev - 1 : 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      let selected = productSuggestions[0]
+      // A closest match is only a guess, so Enter never picks one that was not highlighted.
+      let selected = closestOnly ? null : productSuggestions[0]
       if (suggestionIdx >= 0 && suggestionIdx < productSuggestions.length) {
         selected = productSuggestions[suggestionIdx]
       }
@@ -2256,6 +2262,7 @@ export default function CreateEstimate() {
                   </div>
                   {showSuggestions && productSuggestions.length > 0 && (
                     <div className="autocomplete-list">
+                      {closestOnly && <div style={{ padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#b45309', background: '#fffbeb' }}>No exact match. Closest products:</div>}
                       {productSuggestions.map((p, i) => (
                         <div key={p.option_key || p.id} className="autocomplete-item"
                           ref={(el) => {

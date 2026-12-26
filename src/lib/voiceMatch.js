@@ -24,6 +24,14 @@ function distance(a, b, max) {
   return row[b.length]
 }
 
+// How a word sounds, so spellings that sound the same compare equal: louvre/luver, fevikol/fevicol.
+export function soundKey(word) {
+  const s = String(word).toLowerCase()
+    .replace(/ph/g, 'f').replace(/tur/g, 'chur').replace(/qu|kw/g, 'k').replace(/ck|q|x/g, 'k').replace(/ch/g, 'j').replace(/sh/g, 's')
+    .replace(/([tdbgk])h/g, '$1').replace(/c(?=[eiy])/g, 's').replace(/c/g, 'k').replace(/w/g, 'v').replace(/z/g, 's')
+  return (s[0] + s.slice(1).replace(/[aeiouyh]/g, '')).replace(/(.)\1+/g, '$1').replace(/^[aeiou]/, 'a')
+}
+
 /** Product names prepared once, so each spoken phrase is compared quickly. */
 export function buildVoiceIndex(labels) {
   const vocab = new Set()
@@ -32,7 +40,14 @@ export function buildVoiceIndex(labels) {
     tokens.forEach(t => vocab.add(t))
     return { tokens, length: label.length }
   })
-  return { entries, vocab, words: [...vocab].filter(t => !isNumber(t) && t.length > 2) }
+  const words = [...vocab].filter(t => !isNumber(t) && t.length > 2)
+  const sounds = new Map()
+  for (const w of words) {
+    const k = soundKey(w)
+    if (!sounds.has(k)) sounds.set(k, [])
+    sounds.get(k).push(w)
+  }
+  return { entries, vocab, words, sounds }
 }
 
 // "seven ten" → 7 10, "twenty five" → 25, "7 hundred 10" → 710
@@ -72,11 +87,45 @@ function joinPieces(tokens, vocab) {
   return out
 }
 
+// The catalogue word that sounds the same, closest spelling first.
+function soundsLike(word, index, minKey) {
+  const key = soundKey(word)
+  if (key.length < minKey) return null
+  let same = index.sounds.get(key)
+  if (!same && key.length >= 4) { // one sound different: "fever call" and fevicol
+    same = []
+    for (const [k, list] of index.sounds) if (k[0] === key[0] && k.length >= 4 && distance(key, k, 1) <= 1) same.push(...list)
+  }
+  return same?.length ? [...same].sort((a, b) => distance(word, a, 99) - distance(word, b, 99))[0] : null
+}
+
+// Words the phone split up: "fevi call" → fevicol, "lamb in eight" → laminate.
+function joinSounds(tokens, index) {
+  const out = []
+  for (let i = 0; i < tokens.length;) {
+    let hit = null
+    let used = 1
+    for (let n = Math.min(3, tokens.length - i); n > 1 && !hit; n--) {
+      const part = tokens.slice(i, i + n)
+      if (part.some(isNumber) || part.every(t => index.vocab.has(t))) continue
+      const word = part.join('')
+      hit = soundsLike(word, index, 3)
+      if (hit && distance(word, hit, 99) > word.length / 2) hit = null
+      if (hit) used = n
+    }
+    out.push(hit || tokens[i])
+    i += used
+  }
+  return out
+}
+
 function correctWord(word, index) {
   if (index.vocab.has(word) || isNumber(word)) return word
   const known = VOICE_PHONETIC_MAP[word]
   if (known && index.vocab.has(known)) return known
   if (word.length < 4 || index.words.some(w => w.startsWith(word))) return word
+  const sound = soundsLike(word, index, 3)
+  if (sound) return sound
   const max = word.length > 6 ? 2 : 1
   let best = word
   let bestD = max + 1
@@ -96,7 +145,8 @@ function readings(text, index) {
   }
   const plain = wordsToNumbers(tokenize(s), index.vocab)
   const fix = list => list.map(t => correctWord(t, index))
-  return [fix(joinPieces(plain, index.vocab)), fix(plain)]
+  const joined = joinPieces(plain, index.vocab)
+  return [fix(joined), fix(plain), fix(joinSounds(joined, index))]
 }
 
 const weight = t => isNumber(t) ? 3 : t.length > 2 ? 2 : 1
@@ -134,4 +184,34 @@ export function bestVoiceQuery(alternatives, index) {
     }
   }
   return best && best.ratio >= 0.5 ? best.matched.join(' ') : heard[0].toLowerCase()
+}
+
+const pairs = text => {
+  const out = new Map()
+  for (const t of tokenize(text)) {
+    const key = isNumber(t) ? t : soundKey(t)
+    const w = ` ${key.length < 2 ? t : key} `
+    for (let i = 0; i < w.length - 1; i++) out.set(w.slice(i, i + 2), (out.get(w.slice(i, i + 2)) || 0) + 1)
+  }
+  return out
+}
+
+/** For a search that found nothing: the products that sound and look closest to it, best first. */
+export function closestMatches(items, query, getText, limit = 8) {
+  const q = pairs(query)
+  const qSize = [...q.values()].reduce((s, n) => s + n, 0)
+  if (qSize < 3) return []
+  return items
+    .map((item, i) => {
+      const p = pairs(getText(item))
+      let common = 0
+      let size = 0
+      for (const [k, n] of p) { size += n; common += Math.min(n, q.get(k) || 0) }
+      // Mostly "how much of the search is in the name", a little "how much of the name was asked for".
+      return { item, i, score: 0.8 * common / qSize + 0.2 * common / (size || 1) }
+    })
+    .filter(x => x.score >= 0.35)
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .slice(0, limit)
+    .map(x => x.item)
 }

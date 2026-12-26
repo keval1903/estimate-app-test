@@ -9,7 +9,7 @@ import { getMergedUnits } from '../constants/units.js'
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { normalizeSearchQuery } from '../lib/synonyms.js'
 import { useVoiceSearch } from '../hooks/useVoiceSearch.jsx'
-import { buildVoiceIndex, bestVoiceQuery } from '../lib/voiceMatch.js'
+import { buildVoiceIndex, bestVoiceQuery, closestMatches } from '../lib/voiceMatch.js'
 
 const EMPTY_FORM = {
   product_name: '', product_code: '', keyword: '', product_group: '', length: '', width: '',
@@ -108,7 +108,7 @@ export default function Products() {
   const searchTerms = s.split(/\s+/)
   const smartTerms = s.match(/[a-z]+|[0-9]+/g) || []
 
-  const filtered = rankByMatch(products.filter(p => {
+  const matched = rankByMatch(products.filter(p => {
     if (!showAllProducts && !p.is_available) return false;
     const pName = p.product_name.toLowerCase()
     const matchesAllTerms = searchTerms.every(term => pName.includes(term))
@@ -120,6 +120,11 @@ export default function Products() {
            matchesSmartTerms ||
            isFuzzyMatch(sNoSpace, pName)
   }), s, p => p.product_name)
+  // Nothing matched: show the closest products instead of an empty list.
+  const closestOnly = !!s && matched.length === 0
+  const filtered = closestOnly
+    ? closestMatches(products.filter(p => showAllProducts || p.is_available), s, p => p.product_name)
+    : matched
 
   function openAdd() {
     setForm({ ...EMPTY_FORM, [`in_${activePlatform}`]: true })
@@ -832,7 +837,7 @@ export default function Products() {
         </div>
 
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:12 }}>
-          <span className="section-label">{filtered.length} Products</span>
+          <span className="section-label">{closestOnly && filtered.length > 0 ? 'No exact match. Closest products' : `${filtered.length} Products`}</span>
           {filtered.length > 0 && role === 'ADMIN' && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
