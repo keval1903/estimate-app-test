@@ -9,6 +9,7 @@ import { getMergedUnits } from '../constants/units.js'
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { normalizeSearchQuery } from '../lib/synonyms.js'
 import { useVoiceSearch } from '../hooks/useVoiceSearch.jsx'
+import { buildVoiceIndex, bestVoiceQuery } from '../lib/voiceMatch.js'
 
 const EMPTY_FORM = {
   product_name: '', product_code: '', keyword: '', product_group: '', length: '', width: '',
@@ -46,10 +47,13 @@ export default function Products() {
   const searchInputRef = useRef()
 
   const { isListening, startListening, stopListening, error: voiceError } = useVoiceSearch({
-    onResult: (text) => {
-      setSearch(text)
-      if (searchInputRef.current) searchInputRef.current.focus()
-    }
+    onInterim: text => setSearch(text),
+    onResult: alternatives => {
+      const shown = products.filter(p => showAllProducts || p.is_available).map(p => p.product_name)
+      setSearch(bestVoiceQuery(alternatives, buildVoiceIndex(shown)))
+      if (!window.matchMedia('(pointer: coarse)').matches) searchInputRef.current?.focus()
+    },
+    onMessage: msg => showToast(msg, 'error', 4000)
   })
 
   useEffect(() => { fetchProducts() }, [])
@@ -803,7 +807,7 @@ export default function Products() {
           <span>🔍</span>
           <input 
             ref={searchInputRef}
-            placeholder="Search or tap mic..."
+            placeholder={isListening ? 'Listening... speak now' : 'Search or tap mic...'}
             value={search} onChange={e => setSearch(e.target.value)} 
             style={{ paddingRight: search ? 60 : 40 }}
           />
@@ -816,7 +820,9 @@ export default function Products() {
               onPointerDown={(e) => { 
                 e.preventDefault();
                 e.stopPropagation();
-                if (isListening) stopListening(); else startListening(); 
+                if (isListening) { stopListening(); return }
+                if (window.matchMedia('(pointer: coarse)').matches) searchInputRef.current?.blur() // close the keyboard
+                startListening(); 
               }}
               title={voiceError || 'Voice Search'}
             >

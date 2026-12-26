@@ -7,6 +7,7 @@ import { getMergedUnits } from '../constants/units.js'
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { normalizeSearchQuery } from '../lib/synonyms.js'
 import { useVoiceSearch } from '../hooks/useVoiceSearch.jsx'
+import { buildVoiceIndex, bestVoiceQuery } from '../lib/voiceMatch.js'
 import { useAuth } from '../context/AuthContext'
 import { formatBillNumber } from '../lib/formatters'
 import { useHistory } from '../hooks/useHistory.js'
@@ -395,12 +396,18 @@ export default function CreateEstimate() {
   const [showProductCustomUnit, setShowProductCustomUnit] = useState(false)
   const [savingProduct, setSavingProduct] = useState(false)
 
-  const { isListening, startListening, error: voiceError } = useVoiceSearch({
-    onResult: (text) => {
-      setProductSearch(text)
+  const hideSuggestionsTimer = useRef(null)
+  const voiceIndex = useMemo(() => buildVoiceIndex(searchOptions.map(p => p.display_label || p.product_name)), [searchOptions])
+  const { isListening, startListening, stopListening, error: voiceError } = useVoiceSearch({
+    onInterim: text => setProductSearch(text),
+    onResult: alternatives => {
+      clearTimeout(hideSuggestionsTimer.current) // from closing the keyboard when the mic was tapped
+      setProductSearch(bestVoiceQuery(alternatives, voiceIndex))
       setShowSuggestions(true)
-      if (productInputRef.current) productInputRef.current.focus()
-    }
+      // On a phone, focusing opens the keyboard over the results.
+      if (!window.matchMedia('(pointer: coarse)').matches) productInputRef.current?.focus()
+    },
+    onMessage: msg => showToast(msg, 'error', 4000)
   })
 
   // ── Clients Data ──
@@ -2226,8 +2233,8 @@ export default function CreateEstimate() {
                       onChange={e => { setProductSearch(e.target.value); setShowSuggestions(true) }}
                       onKeyDown={handleProductKeyDown}
                       onFocus={() => setShowSuggestions(productSuggestions.length > 0)}
-                      onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
-                      placeholder="Type or tap mic to search..."
+                      onBlur={() => { hideSuggestionsTimer.current = setTimeout(() => setShowSuggestions(false), 200) }}
+                      placeholder={isListening ? 'Listening... speak now' : 'Type or tap mic to search...'}
                       autoComplete="off"
                       style={{ paddingRight: 40 }}
                     />
@@ -2238,7 +2245,9 @@ export default function CreateEstimate() {
                       onPointerDown={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        if (isListening) stopListening(); else startListening();
+                        if (isListening) { stopListening(); return }
+                        if (window.matchMedia('(pointer: coarse)').matches) productInputRef.current?.blur() // close the keyboard
+                        startListening();
                       }}
                       title={voiceError || 'Voice Search'}
                     >

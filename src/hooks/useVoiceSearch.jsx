@@ -1,103 +1,96 @@
-import { useState, useCallback, useRef } from 'react'
-import { VOICE_PHONETIC_MAP } from '../lib/synonyms'
+import { useState, useCallback, useRef, useEffect } from 'react'
 
-function cleanTranscript(text) {
-  if (!text) return text;
-  let cleaned = text.toLowerCase();
-  
-  // Apply all phonetic corrections from our map
-  for (const [misheard, correct] of Object.entries(VOICE_PHONETIC_MAP)) {
-    // We use word boundaries \b so we don't accidentally replace parts of words
-    // e.g. replacing 'for' -> '4' shouldn't turn 'format' into '4mat'
-    const regex = new RegExp(`\\b${misheard}\\b`, 'g');
-    cleaned = cleaned.replace(regex, correct);
-  }
-
-  // Common phonetic errors for hardware/plywood industry
-  cleaned = cleaned.replace(/\bmm\b/g, ' mm '); // ensure spacing around mm
-  // Collapse multiple spaces
-  cleaned = cleaned.replace(/\s+/g, ' ').trim();
-  return cleaned;
+const MESSAGES = {
+  'not-allowed': 'Microphone is blocked. Allow it in the browser settings for this site.',
+  'service-not-allowed': 'Microphone is blocked. Allow it in the browser settings for this site.',
+  'audio-capture': 'No microphone found, or another app is using it.',
+  'network': 'Voice search needs internet. Check the connection and try again.',
+  'no-speech': 'Did not hear anything. Tap the mic and speak again.',
+  'language-not-supported': 'Voice search is not available for this language on this device.'
 }
 
-export function useVoiceSearch({ onResult, language = 'en-IN' }) {
+/**
+ * Speak one product at a time; it stops by itself after a short pause.
+ *  onInterim(text)         while speaking
+ *  onResult(alternatives)  once at the end: the phone's guesses, best first
+ *  onMessage(text)         a problem to show to the user
+ */
+export function useVoiceSearch({ onInterim, onResult, onMessage, language = 'en-IN' }) {
   const [isListening, setIsListening] = useState(false)
   const [error, setError] = useState(null)
   const recognitionRef = useRef(null)
+  const handlers = useRef({})
+  useEffect(() => { handlers.current = { onInterim, onResult, onMessage } })
 
-  const startListening = useCallback(() => {
-    // Check for browser support
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!SpeechRecognition) {
-      setError('Voice search is not supported in your browser.')
-      alert('Voice search is not supported in this browser/device. Try using Chrome or Edge.')
-      return
-    }
-
-    try {
-      const recognition = new SpeechRecognition()
-      recognitionRef.current = recognition
-      
-      recognition.lang = language // 'en-IN' or 'hi-IN' works best for Indian English / Hindi mix
-      recognition.continuous = true
-      recognition.interimResults = true // Show real-time typing
-
-      recognition.onstart = () => {
-        setIsListening(true)
-        setError(null)
-      }
-
-      recognition.onresult = (event) => {
-        let finalTranscript = ''
-        let interimTranscript = ''
-        
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-          if (event.results[i].isFinal) {
-            finalTranscript += event.results[i][0].transcript
-          } else {
-            interimTranscript += event.results[i][0].transcript
-          }
-        }
-        
-        let transcript = finalTranscript || interimTranscript
-        if (transcript && onResult) {
-          transcript = cleanTranscript(transcript)
-          onResult(transcript)
-        }
-      }
-
-      recognition.onerror = (event) => {
-        console.error('Speech recognition error:', event.error)
-        let msg = event.error;
-        if (event.error === 'not-allowed') msg = 'Microphone access denied. Please allow mic permissions in browser settings.'
-        setError(`Error: ${msg}`)
-        alert(`Voice Error: ${msg}`)
-        setIsListening(false)
-      }
-
-      recognition.onend = () => {
-        setIsListening(false)
-      }
-
-      recognition.start()
-    } catch (err) {
-      console.error('Failed to start speech recognition:', err)
-      setError(err.message)
-      alert(`Voice Error: ${err.message}`)
-      setIsListening(false)
-    }
-  }, [language, onResult])
-
-  const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop()
-    }
+  // Leaving the page switches the microphone off.
+  useEffect(() => () => {
+    const r = recognitionRef.current
+    recognitionRef.current = null
+    r?.abort()
   }, [])
 
-  return {
-    isListening,
-    error,
-    startListening,
-    stopListening
-  }
+  const report = useCallback(msg => {
+    setError(msg)
+    if (handlers.current.onMessage) handlers.current.onMessage(msg)
+    else alert(msg)
+  }, [])
+
+  const startListening = useCallback(() => {
+    if (recognitionRef.current) return // already on
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SpeechRecognition) {
+      report('Voice search does not work in this browser. Try Chrome.')
+      return
+    }
+    const recognition = new SpeechRecognition()
+    recognition.lang = language
+    recognition.continuous = false // on Android, continuous mode repeats words and never stops
+    recognition.interimResults = true
+    recognition.maxAlternatives = 5
+
+    let heard = ''        // latest text, used if the phone stops without a final result
+    let alternatives = null
+    const mine = () => recognitionRef.current === recognition
+
+    recognition.onstart = () => { if (mine()) { setIsListening(true); setError(null) } }
+    recognition.onresult = event => {
+      if (!mine()) return
+      const results = Array.from(event.results)
+      heard = results.map(r => r[0].transcript.trim()).join(' ').trim()
+      if (results.length && results.every(r => r.isFinal)) {
+        // Usually one part. With more, every guess for the last part follows the earlier parts.
+        const before = results.slice(0, -1).map(r => r[0].transcript.trim()).join(' ')
+        alternatives = Array.from(results[results.length - 1]).map(a => `${before} ${a.transcript}`.trim())
+      } else {
+        alternatives = null
+      }
+      if (heard) handlers.current.onInterim?.(heard)
+    }
+    recognition.onerror = event => {
+      if (!mine() || event.error === 'aborted') return
+      console.error('Speech recognition error:', event.error)
+      if (event.error === 'no-speech' && heard) return
+      report(MESSAGES[event.error] || `Voice search failed (${event.error}). Try again.`)
+    }
+    recognition.onend = () => {
+      if (!mine()) return
+      recognitionRef.current = null
+      setIsListening(false)
+      const guesses = alternatives?.length ? alternatives : heard ? [heard] : []
+      if (guesses.length) handlers.current.onResult?.(guesses)
+    }
+
+    recognitionRef.current = recognition
+    try {
+      recognition.start()
+    } catch (err) {
+      recognitionRef.current = null
+      setIsListening(false)
+      report(`Voice search could not start: ${err.message}`)
+    }
+  }, [language, report])
+
+  const stopListening = useCallback(() => { recognitionRef.current?.stop() }, [])
+
+  return { isListening, error, startListening, stopListening }
 }
