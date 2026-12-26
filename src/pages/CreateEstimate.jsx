@@ -10,6 +10,7 @@ import { useVoiceSearch } from '../hooks/useVoiceSearch.jsx'
 import { useAuth } from '../context/AuthContext'
 import { formatBillNumber } from '../lib/formatters'
 import { useHistory } from '../hooks/useHistory.js'
+import { itemIsGst, billGstAmount } from '../lib/gstSplit'
 import { assignEstimateItemIds } from '../lib/estimateItemIds.js'
 import { fetchProductMap } from '../lib/stockUtils.js'
 import { linkEstimateSite } from '../lib/siteLink.js'
@@ -272,7 +273,8 @@ export default function CreateEstimate() {
             discount_percent: it.discount_percent ?? '',
             calculation_type_snapshot: it.calculation_type_snapshot,
             amount: it.amount,
-            remark: it.remark || ''
+            remark: it.remark || '',
+            gst_included: it.gst_included === true
           }));
           resetItems(copiedItems);
         }
@@ -537,7 +539,8 @@ export default function CreateEstimate() {
           discount_percent: it.discount_percent ?? '',
           calculation_type_snapshot: it.calculation_type_snapshot,
           amount: it.amount,
-          remark: it.remark || ''
+          remark: it.remark || '',
+          gst_included: it.gst_included === true
         }))
         setOriginalItems(loadedItems)
 
@@ -703,7 +706,8 @@ export default function CreateEstimate() {
           rate: it.rate,
           calculation_type_snapshot: it.calculation_type_snapshot,
           amount: it.amount,
-          remark: it.remark || ''
+          remark: it.remark || '',
+          gst_included: it.gst_included === true
         }))
         resetItems(loadedItems)
         setOriginalItems(loadedItems)
@@ -724,8 +728,31 @@ export default function CreateEstimate() {
     showToast('Unsaved draft discarded')
   }
 
+  // ── Item-wise GST (CCAI ledger clients) ──
+  // A ticked item has GST inside its typed rate, so rate, amount and total never change.
+  // The tick shows only once 34_item_gst.sql is in the database: editing a bill deletes and
+  // re-inserts its items, and an unknown column would make that insert fail.
+  const [gstTickReady, setGstTickReady] = useState(false)
+  const isLedgerBill = clientCategory === 'LEDGER'
+  useEffect(() => {
+    if (activePlatform !== 'ccai' || !isLedgerBill || gstTickReady) return
+    let live = true
+    supabase.from('estimate_items').select('gst_included').limit(1)
+      .then(({ error }) => { if (live && !error) setGstTickReady(true) })
+    return () => { live = false }
+  }, [activePlatform, isLedgerBill, gstTickReady])
+  const showGstTick = activePlatform === 'ccai' && isLedgerBill && gstTickReady
+  const hasGstItems = isLedgerBill && items.some(itemIsGst)
+  // GST is already in the ticked rates, so the whole-bill GST % is not applied on such a bill.
+  const billGstPercent = hasGstItems ? 0 : (parseFloat(gstPercent) || 0)
+  const gstItemsAmount = hasGstItems ? billGstAmount(items.map(it => ({ ...it, amount: calcItem(it).amount || it.amount }))) : 0
+
+  function toggleItemGst(idx) {
+    setItems(prev => prev.map((it, i) => i === idx ? { ...it, gst_included: !itemIsGst(it) } : it))
+  }
+
   // ── Recalc totals when items change ──
-  useEffect(() => { setTotals(calcTotals(items, parseFloat(gstPercent) || 0)) }, [items, gstPercent])
+  useEffect(() => { setTotals(calcTotals(items, billGstPercent)) }, [items, billGstPercent])
   // ── Product search ──
   useEffect(() => {
     let q = productSearch.trim().toLowerCase()
@@ -1369,7 +1396,9 @@ export default function CreateEstimate() {
     setSaving(true)
     try {
       const saveItems = assignEstimateItemIds(items)
-      const t = calcTotals(items, parseFloat(gstPercent) || 0)
+      const t = calcTotals(items, billGstPercent)
+      // Sent only when an item is ticked: every other bill is saved exactly as before.
+      const gstField = it => hasGstItems ? { gst_included: itemIsGst(it) } : {}
 
       // Resolve client_id
       let finalClientId = null;
@@ -1428,7 +1457,8 @@ export default function CreateEstimate() {
           discount_percent: parseFloat(it.discount_percent) || 0,
           calculation_type_snapshot: it.calculation_type_snapshot,
           amount: it.amount,
-          remark: it.remark ? it.remark.trim() : null
+          remark: it.remark ? it.remark.trim() : null,
+          ...gstField(it)
         }))
         const { error: deleteErr } = await supabase.from('estimate_items').delete().eq('estimate_id', id)
         if (deleteErr) throw deleteErr
@@ -1658,7 +1688,8 @@ export default function CreateEstimate() {
           discount_percent: parseFloat(it.discount_percent) || 0,
           calculation_type_snapshot: it.calculation_type_snapshot,
           amount: it.amount,
-          remark: it.remark ? it.remark.trim() : null
+          remark: it.remark ? it.remark.trim() : null,
+          ...gstField(it)
         }))
         const { error: itemErr } = await supabase.from('estimate_items').insert(newItems)
         if (itemErr) throw itemErr
@@ -2013,6 +2044,7 @@ export default function CreateEstimate() {
           <div key={idx} className="item-card">
             <div className="item-name">
               {idx + 1}. {getInternalItemName(it, docType)}{it.remark ? ` - ${it.remark}` : ''}
+              {isLedgerBill && itemIsGst(it) && <span style={{ marginLeft: 6, padding: '1px 6px', borderRadius: 4, fontSize: 11, fontWeight: 700, background: '#dbeafe', color: '#1e40af' }}>GST</span>}
             </div>
             <div className="item-grid" style={{ display: 'flex', gap: '40px', flexWrap: 'wrap' }}>
               {it.calculation_type_snapshot === 'SQFT' ? (
@@ -2030,6 +2062,12 @@ export default function CreateEstimate() {
             </div>
             <div className="item-amount">₹{Number(calcItem(it).amount || it.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
             <div className="item-actions">
+              {showGstTick && (
+                <label title="Rate already includes GST" style={{ display: 'flex', alignItems: 'center', gap: 6, marginRight: 'auto', minHeight: 36, padding: '0 6px', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={itemIsGst(it)} onChange={() => toggleItemGst(idx)} style={{ width: 20, height: 20, margin: 0 }} />
+                  GST
+                </label>
+              )}
               <button className="btn btn-secondary btn-sm" onClick={() => openEditItem(idx)}>✏️ Edit</button>
               <button className="btn btn-danger btn-sm" onClick={() => removeItem(idx)}>🗑 Remove</button>
             </div>
@@ -2053,7 +2091,8 @@ export default function CreateEstimate() {
                 <input
                   type="number"
                   inputMode="decimal"
-                  value={gstPercent}
+                  value={hasGstItems ? '' : gstPercent}
+                  disabled={hasGstItems}
                   onChange={e => setGstPercent(e.target.value)}
                   placeholder="0"
                   style={{ width: 60, padding: '4px 8px', fontSize: 14 }}
@@ -2068,8 +2107,21 @@ export default function CreateEstimate() {
                     Add GST ({totals.gst_percent}%): ₹{totals.gst_amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </div>
                 )}
+                {hasGstItems && (
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>GST is already in the item rates</div>
+                )}
               </div>
             </div>
+            {hasGstItems && (<>
+              <div className="total-row">
+                <span>Normal items</span>
+                <span>₹{(totals.sub_total - gstItemsAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+              </div>
+              <div className="total-row">
+                <span>GST items</span>
+                <span>₹{gstItemsAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+              </div>
+            </>)}
             <div className="total-row grand">
               <span>Gr. Total</span>
               <span>₹{totals.grand_total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
