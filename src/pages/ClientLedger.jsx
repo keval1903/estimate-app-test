@@ -5,6 +5,8 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { restoreStockForEstimates } from '../lib/stockUtils.js'
 import { formatBillNumber } from '../lib/formatters'
+import PaymentGstField, { usePaymentGst } from '../components/PaymentGstField.jsx'
+import { fetchClientGst, clientEverHadGst } from '../lib/clientGst'
 
 function formatLedgerDate(dateStr) {
   if (!dateStr) return '';
@@ -86,6 +88,11 @@ export default function ClientLedger() {
   const [payMode, setPayMode] = useState('Cash')
   const [payRef, setPayRef] = useState('')
   const [payDesc, setPayDesc] = useState('Payment Received')
+  const payGst = usePaymentGst(activePlatform, id) // Normal / GST / Split, only for clients with GST
+  const activeBalance = useMemo(() => {
+    const active = ledger.filter(l => !l.isArchived)
+    return active.length ? Number(active[active.length - 1].balance) || 0 : 0
+  }, [ledger])
 
   async function loadData() {
     setLoading(true)
@@ -404,6 +411,8 @@ export default function ClientLedger() {
   async function handleAddPayment(e) {
     e.preventDefault()
     if (!payAmount) return
+    const gstPart = payGst.resolve(payAmount)
+    if (gstPart.error) return // shown in the form
     const payload = {
       platform: activePlatform,
       client_id: id,
@@ -411,7 +420,8 @@ export default function ClientLedger() {
       amount: payAmount,
       payment_mode: payMode,
       reference_number: payRef,
-      description: payDesc
+      description: payDesc,
+      ...gstPart.fields
     }
 
     let error;
@@ -444,6 +454,7 @@ export default function ClientLedger() {
       setPayMode(data.payment_mode || 'Cash')
       setPayRef(data.reference_number || '')
       setPayDesc(data.description || '')
+      payGst.start(data)
       setShowModal(true)
     }
   }
@@ -643,6 +654,18 @@ export default function ClientLedger() {
     }
   }
 
+  // Asks for the GST part of an opening balance. Returns null when cancelled or not a number.
+  function askGstPart(message, suggested) {
+    const input = window.prompt(message, suggested)
+    if (input === null) return null
+    const value = Number(input)
+    if (input.trim() === '' || !Number.isFinite(value)) {
+      alert("Invalid GST amount. Cancelled, nothing was changed.")
+      return null
+    }
+    return Math.round(value * 100) / 100
+  }
+
   async function handleCarryForward() {
     if (!filteredLedger || filteredLedger.length === 0) {
       alert("No active entries to carry forward.")
@@ -663,10 +686,25 @@ export default function ClientLedger() {
       alert("Invalid amount entered. Carry forward cancelled.");
       return;
     }
-    
+
+    // Client with GST: carry the GST part too, otherwise all of it would become Normal.
+    let gstFields = {}
+    try {
+      const { hasGst, gst } = await fetchClientGst(activePlatform, id)
+      if (hasGst) {
+        const gstPart = askGstPart(`How much of ₹${finalBalance} is GST?\n\nThe current GST outstanding is already filled in. The rest stays Normal.`, gst)
+        if (gstPart === null) return
+        gstFields = { opening_balance_gst: gstPart }
+      }
+    } catch (e) {
+      console.error(e)
+      alert("Could not check the GST outstanding. Carry forward cancelled, nothing was changed. Please try again.")
+      return
+    }
+
     setLoading(true)
     try {
-      const { error: cErr } = await supabase.from('clients').update({ opening_balance: finalBalance }).eq('id', id).eq('platform', activePlatform);
+      const { error: cErr } = await supabase.from('clients').update({ opening_balance: finalBalance, ...gstFields }).eq('id', id).eq('platform', activePlatform);
       if (cErr) throw cErr;
 
       const { error: estErr } = await supabase.from('estimates').update({ is_archived: true }).eq('client_id', id).eq('platform', activePlatform).neq('is_archived', true);
@@ -704,9 +742,23 @@ export default function ClientLedger() {
       return;
     }
 
+    // The old GST bills come back too, so the carried GST part must be replaced or it would count twice.
+    let gstFields = {}
+    try {
+      if (await clientEverHadGst(activePlatform, client)) {
+        const gstPart = askGstPart(`How much of that original opening balance (₹${originalBalance}) was GST?\n\nEnter 0 if none.`, 0)
+        if (gstPart === null) return
+        gstFields = { opening_balance_gst: gstPart }
+      }
+    } catch (e) {
+      console.error(e)
+      alert("Could not check GST for this client. Nothing was changed. Please try again.")
+      return
+    }
+
     setLoading(true)
     try {
-      const { error: cErr } = await supabase.from('clients').update({ opening_balance: originalBalance }).eq('id', id).eq('platform', activePlatform);
+      const { error: cErr } = await supabase.from('clients').update({ opening_balance: originalBalance, ...gstFields }).eq('id', id).eq('platform', activePlatform);
       if (cErr) throw cErr;
 
       const { error: estErr } = await supabase.from('estimates').update({ is_archived: false }).eq('client_id', id).eq('platform', activePlatform).eq('is_archived', true);
@@ -800,6 +852,7 @@ export default function ClientLedger() {
                     setPayAmount('')
                     setPayDesc('Payment Received')
                     setPayDate(new Date().toISOString().split('T')[0])
+                    payGst.start()
                     setShowModal(true)
                   }}>
                     + Add Payment
@@ -1052,6 +1105,7 @@ export default function ClientLedger() {
                       <label style={{ fontSize: 12, fontWeight: 600 }}>Amount (₹)</label>
                       <input type="number" step="0.01" value={payAmount} onChange={e => setPayAmount(e.target.value)} required style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: 4 }} />
                     </div>
+                    <PaymentGstField {...payGst.props} amount={payAmount} balance={activeBalance} />
                     <div>
                       <label style={{ fontSize: 12, fontWeight: 600 }}>Payment Mode</label>
                       <select value={payMode} onChange={e => setPayMode(e.target.value)} style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: 4 }}>

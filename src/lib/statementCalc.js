@@ -77,15 +77,17 @@ export function buildStatement({
 }) {
   const entries = []
 
-  const ob0 = Number(client?.opening_balance)
-  if (ob0) {
+  const ob0 = Number(client?.opening_balance) || 0
+  const obGst = Number(client?.opening_balance_gst) || 0
+  if (ob0 || obGst) {
     entries.push({
       date: client.created_at,
       kind: 'OPENING',
       description: 'Opening Balance',
       createdAt: 0,
       debit: ob0 > 0 ? ob0 : 0,
-      credit: ob0 < 0 ? Math.abs(ob0) : 0
+      credit: ob0 < 0 ? Math.abs(ob0) : 0,
+      gstAmount: obGst
     })
   }
 
@@ -122,7 +124,8 @@ export function buildStatement({
       description: p.description || '',
       paymentMode: p.payment_mode || '',
       reference: p.reference_number || '',
-      isAdjustment: adj
+      isAdjustment: adj,
+      gstAmount: Number(p.gst_amount) || 0 // GST part, same sign as the payment
     }
     if (Number(p.amount) < 0) {
       entries.push({ ...base, kind: 'MANUAL_DEBIT', debit: Math.abs(Number(p.amount)), credit: 0 })

@@ -9,6 +9,7 @@
 //   - clients.ledger_sheet_enabled (admin only)
 //   - clients.party_code           (admin only, set once then locked by the database)
 //   - payments (Add / Edit Payment, same fields as ClientLedger's payment form)
+//   - clients.opening_balance_gst  (admin only, CCAI: GST part of the opening balance)
 // The statement is always shown as book sheets: fixed numbered pages (src/lib/ledgerBook.js),
 // or, with a date filter, every entry of those dates on one sheet.
 import { useState, useEffect, useMemo, useRef } from 'react'
@@ -20,8 +21,14 @@ import { useToast } from '../hooks/useToast.jsx'
 import { supabase } from '../lib/supabase'
 import { formatBillNumber } from '../lib/formatters'
 import { buildStatement } from '../lib/statementCalc'
-import { computeBook, historyStartAnchor, sheetLabel, rowNeedsItems } from '../lib/ledgerBook'
+import { computeBook, historyStartAnchor, sheetLabel, rowNeedsItems, rowGst } from '../lib/ledgerBook'
 import BookSheet from '../components/BookSheet.jsx'
+import PaymentGstField, { usePaymentGst } from '../components/PaymentGstField.jsx'
+import { GstTag, GstOutstanding, sideText } from '../components/GstSplit.jsx'
+import { itemIsGst, splitBalance } from '../lib/gstSplit'
+import { SignatureOnLine } from '../components/DeliverySignature.jsx'
+import { signedNameText, signatureTableMissing } from '../lib/signature'
+import { paymentLabel } from '../lib/paymentLabel'
 
 const PIECE_TYPES = ['SQFT', 'INCH', 'FEET']
 const EST_COLUMNS = 'id, bill_number, bill_date, type, grand_total, is_archived, created_at, site_name'
@@ -109,6 +116,8 @@ export default function ClientStatement() {
   const [payMode, setPayMode] = useState('Cash')
   const [payDesc, setPayDesc] = useState('Payment Received')
   const [paySaving, setPaySaving] = useState(false)
+  const payGst = usePaymentGst(activePlatform, id) // Normal / GST / Split, only for clients with GST
+  const [openingGst, setOpeningGst] = useState('')
 
   const isAdmin = role === 'ADMIN'
   const isStaff = role === 'ADMIN' || role === 'STAFF'
@@ -142,6 +151,7 @@ export default function ClientStatement() {
           .select('*').eq('client_id', id).eq('platform', activePlatform).order('id'))
         if (cancelled) return
         setClient(c)
+        setOpeningGst(Number(c.opening_balance_gst) ? String(Number(c.opening_balance_gst)) : '')
         setCodeInput(c.party_code || suggestPartyCode(c.company_name || c.name))
         setEstimates(est)
         setPayments(pay)
@@ -169,6 +179,9 @@ export default function ClientStatement() {
 
   const rows = useMemo(() => statement?.rows || [], [statement])
 
+  // Full outstanding now, whatever dates are chosen (shown in the payment form).
+  const fullBalance = useMemo(() => client ? buildStatement({ client, estimates, payments }).closingBalance : 0, [client, estimates, payments])
+
   const receivedBy = useMemo(() => {
     const m = {}
     for (const e of estimates) if (e.received_by) m[e.id] = e.received_by
@@ -188,9 +201,17 @@ export default function ClientStatement() {
     const next = { ...itemsRef.current }
     for (let i = 0; i < missing.length; i += 100) {
       const chunk = missing.slice(i, i + 100)
-      const data = await fetchAll(() => supabase.from('estimate_items')
-        .select(ITEM_COLUMNS).in('estimate_id', chunk)
+      const loadItems = cols => fetchAll(() => supabase.from('estimate_items')
+        .select(cols).in('estimate_id', chunk)
         .order('estimate_id').order('serial_number').order('id'))
+      let data
+      try {
+        data = await loadItems(activePlatform === 'ccai' ? `${ITEM_COLUMNS}, gst_included` : ITEM_COLUMNS)
+      } catch (e) {
+        // Column not created yet (34_item_gst.sql not run): carry on without GST ticks.
+        if (e?.code !== '42703' && !/gst_included/.test(e?.message || '')) throw e
+        data = await loadItems(ITEM_COLUMNS)
+      }
       for (const mid of chunk) next[mid] = []
       for (const it of data) next[it.estimate_id].push(it)
     }
@@ -242,7 +263,9 @@ export default function ClientStatement() {
     if (!bookMode || !allowed) return
     let cancelled = false
     async function loadBookItems() {
-      const ids = fullRows.filter(rowNeedsItems).map(r => r.ref)
+      // Deleted bills print no items, but their GST part still counts in the split (CCAI).
+      const needed = r => activePlatform === 'ccai' ? r.kind === 'BILL' || r.kind === 'RETURN' : rowNeedsItems(r)
+      const ids = fullRows.filter(needed).map(r => r.ref)
       if (ids.some(mid => !(mid in itemsRef.current))) setBookLoading(true)
       try {
         await ensureItems(ids)
@@ -264,8 +287,50 @@ export default function ClientStatement() {
     return computeBook({ rows: fullRows, itemsById, receivedBy, anchor: historyStartAnchor(1) })
   }, [bookMode, bookItemsReady, fullRows, itemsById, receivedBy])
 
+  // GST side of the balance: whole account, or up to the "To" date when a filter is applied.
+  const gstUpTo = useMemo(() => {
+    if (!client || !bookItemsReady) return { gst: 0, hasGst: false }
+    const upTo = toDate ? buildStatement({ client, estimates, payments, toDate }).rows : fullRows
+    const parts = upTo.map(r => rowGst(r, itemsById))
+    return { gst: Math.round(parts.reduce((s, g) => s + g, 0) * 100) / 100, hasGst: parts.some(g => g !== 0) }
+  }, [client, estimates, payments, toDate, fullRows, itemsById, bookItemsReady])
+
   const sheetIdx = sheets.length ? Math.min(bookIdx ?? sheets.length - 1, sheets.length - 1) : -1
   const bookSheet = sheetIdx >= 0 ? sheets[sheetIdx] : null
+
+  // ── Signatures of the bills on the sheet being shown ──
+  const [signatures, setSignatures] = useState({}) // estimate id → signature, or null when not signed
+  const [sigNote, setSigNote] = useState('')
+  const shownBillKey = useMemo(() => {
+    const shown = dateFiltered
+      ? (page ? rows.slice(page.start, page.end) : []).filter(isExpandableBill)
+      : (bookSheet?.lines || []).filter(l => l.type === 'NAME')
+    return [...new Set(shown.map(x => x.ref))].filter(ref => receivedBy[ref]).join(',')
+  }, [dateFiltered, page, rows, bookSheet, receivedBy])
+  const signaturesReady = !shownBillKey || shownBillKey.split(',').every(ref => ref in signatures)
+
+  useEffect(() => {
+    const missing = shownBillKey ? shownBillKey.split(',').filter(ref => !(ref in signatures)) : []
+    if (!missing.length || !allowed) return
+    let cancelled = false
+    async function loadSignatures() {
+      const next = Object.fromEntries(missing.map(ref => [ref, null]))
+      for (let i = 0; i < missing.length; i += 100) {
+        const { data, error: sErr } = await supabase.from('estimate_signatures')
+          .select('estimate_id, signer_name, image, items_snapshot').in('estimate_id', missing.slice(i, i + 100))
+        if (sErr) {
+          // Table not created yet (33_delivery_signatures.sql not run): no signatures, nothing to say.
+          if (!cancelled && !signatureTableMissing(sErr)) setSigNote('Could not load signatures. Refresh the page before sharing.')
+          break
+        }
+        for (const s of data || []) next[s.estimate_id] = s
+      }
+      if (!cancelled) setSignatures(prev => ({ ...prev, ...next }))
+    }
+    loadSignatures()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownBillKey, allowed])
 
   // ── Writes ──
   async function saveReceivedBy(estimateId, rawName) {
@@ -288,6 +353,20 @@ export default function ClientStatement() {
     if (uErr) { showToast('Could not change setting: ' + uErr.message, 'error', 4000); return }
     setClient(c => ({ ...c, ledger_sheet_enabled: next }))
     showToast(next ? 'Statement turned ON for this client' : 'Statement turned OFF for this client')
+  }
+
+  async function saveOpeningGst() {
+    if (!isAdmin || !client) return
+    const value = openingGst.trim() === '' ? 0 : Number(openingGst)
+    if (!Number.isFinite(value)) { showToast('Enter a valid GST amount', 'error'); return }
+    const gst = Math.round(value * 100) / 100
+    setSavingSetting(true)
+    const { error: uErr } = await supabase.from('clients')
+      .update({ opening_balance_gst: gst }).eq('id', client.id).eq('platform', activePlatform)
+    setSavingSetting(false)
+    if (uErr) { showToast('Could not save: ' + uErr.message, 'error', 4000); return }
+    setClient(c => ({ ...c, opening_balance_gst: gst }))
+    showToast('GST part of opening balance saved ✓')
   }
 
   // Which other party (same platform) already uses this code, if any.
@@ -353,12 +432,15 @@ export default function ClientStatement() {
   async function handleAddPayment(e) {
     e.preventDefault()
     if (!payAmount || paySaving) return
+    const gstPart = payGst.resolve(payAmount)
+    if (gstPart.error) return // shown in the form
     setPaySaving(true)
     const fields = {
       payment_date: payDate,
       amount: payAmount,
       payment_mode: payMode,
-      description: payDesc
+      description: payDesc,
+      ...gstPart.fields
     }
     const { error: pErr } = editPaymentId
       // Edit: only the form's fields change; reference number etc. are kept.
@@ -386,6 +468,7 @@ export default function ClientStatement() {
     setPayAmount('')
     setPayMode('Cash')
     setPayDesc('Payment Received')
+    payGst.start()
     setShowPay(true)
   }
 
@@ -397,6 +480,7 @@ export default function ClientStatement() {
     setPayAmount(p.amount ?? '')
     setPayMode(p.payment_mode || 'Cash')
     setPayDesc(p.description || '')
+    payGst.start(p)
     setShowPay(true)
   }
 
@@ -411,6 +495,7 @@ export default function ClientStatement() {
   async function renderSheetCanvas(scale) {
     const { default: html2canvas } = await import('html2canvas')
     const el = sheetRef.current
+    await Promise.all([...el.querySelectorAll('img')].map(img => img.decode?.().catch(() => {})))
     const oldScroll = window.scrollY
     window.scrollTo(0, 0)
     try {
@@ -488,7 +573,8 @@ export default function ClientStatement() {
   })
 
   const handleWhatsApp = () => {
-    const text = `${client?.name || ''}\nTotal: ₹${money(sheetClosing)}`
+    const split = sheetGst === null ? null : splitBalance(sheetClosing, sheetGst)
+    const text = `${client?.name || ''}\n${split ? `Normal: ₹${sideText(split.normal)}\nGST: ₹${sideText(split.gst)}\n` : ''}Total: ₹${money(sheetClosing)}`
     let phone = client?.mobile ? String(client.mobile).replace(/\D/g, '') : ''
     if (phone.length === 10) phone = '91' + phone
     const waUrl = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`
@@ -553,7 +639,10 @@ export default function ClientStatement() {
   const received = rows.reduce((s, r) => s + Number(r.credit || 0), 0)
   const adjustments = rows.reduce((s, r) => s + (r.isAdjustment ? Number(r.credit || 0) - Number(r.debit || 0) : 0), 0)
 
-  const sheetReady = bookView ? !!bookSheet && !bookLoading : !!page && !pageLoading
+  const sheetReady = bookView ? !!bookSheet && !bookLoading : !!page && !pageLoading && bookItemsReady
+  // GST part of the sheet being shared (null for clients without GST).
+  const sheetGst = bookView ? (bookSheet?.hasGst ? bookSheet.closingGst : null) : (gstUpTo.hasGst ? gstUpTo.gst : null)
+  const closingSplit = gstUpTo.hasGst ? splitBalance(closing, gstUpTo.gst) : null
 
 
   let body
@@ -594,6 +683,13 @@ export default function ClientStatement() {
                 )}
               </span>
             )}
+            {activePlatform === 'ccai' && 'opening_balance_gst' in client && (Number(client.opening_balance) !== 0 || Number(client.opening_balance_gst) !== 0) && (
+              <span style={{ flexBasis: '100%', display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', fontSize: 13 }}>
+                GST part of opening balance ₹{money(client.opening_balance)}
+                <input type="number" step="0.01" inputMode="decimal" placeholder="0" value={openingGst} onChange={e => setOpeningGst(e.target.value)} aria-label="GST part of opening balance" style={{ width: 110, padding: '4px 6px' }} />
+                <button className="btn btn-sm btn-primary" disabled={savingSetting || (Number(openingGst) || 0) === (Number(client.opening_balance_gst) || 0)} onClick={saveOpeningGst} style={{ margin: 0 }}>Save</button>
+              </span>
+            )}
           </div>
         )}
 
@@ -605,7 +701,8 @@ export default function ClientStatement() {
           <SummaryBox label="Old balance" value={oldBalance} />
           <SummaryBox label="Billed" value={billed} />
           <SummaryBox label="Received" value={received} note={adjustments ? `incl. adjustments ₹${money(adjustments)}` : ''} />
-          <SummaryBox label="Closing balance" value={closing} strong />
+          <SummaryBox label="Closing balance" value={closing} strong
+            note={closingSplit ? `Normal ₹${sideText(closingSplit.normal)} · GST ₹${sideText(closingSplit.gst)}` : ''} />
         </div>
 
           <div className="card" style={{ padding: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 12 }}>
@@ -632,14 +729,15 @@ export default function ClientStatement() {
           </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-          <button className="btn btn-sm" disabled={!!exporting || !sheetReady} onClick={handlePDF}>{exporting === 'pdf' ? '...' : '📄 PDF'}</button>
-          <button className="btn btn-sm" disabled={!!exporting || !sheetReady} onClick={handleImage}>{exporting === 'img' ? '...' : '🖼️ Image'}</button>
-          <button className="btn btn-whatsapp btn-sm" disabled={!!exporting || !sheetReady} onClick={handleWhatsApp}>{exporting === 'whatsapp' ? '...' : '💬 WhatsApp'}</button>
+          <button className="btn btn-sm" disabled={!!exporting || !sheetReady || !signaturesReady} onClick={handlePDF}>{exporting === 'pdf' ? '...' : '📄 PDF'}</button>
+          <button className="btn btn-sm" disabled={!!exporting || !sheetReady || !signaturesReady} onClick={handleImage}>{exporting === 'img' ? '...' : '🖼️ Image'}</button>
+          <button className="btn btn-whatsapp btn-sm" disabled={!!exporting || !sheetReady || !signaturesReady} onClick={handleWhatsApp}>{exporting === 'whatsapp' ? '...' : '💬 WhatsApp'}</button>
           <button className="btn btn-sm btn-primary" style={{ margin: 0 }} onClick={openAddPayment}>+ Add Payment</button>
           <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>Shares the sheet below exactly as shown.</span>
         </div>
 
         {error && <div style={{ color: 'var(--danger-color)', marginBottom: 8 }}>{error}</div>}
+        {sigNote && <div style={{ color: '#b45309', fontSize: 13, marginBottom: 8 }}>{sigNote}</div>}
 
         {bookView ? (
           !sheetReady ? (
@@ -650,6 +748,8 @@ export default function ClientStatement() {
                 client={client}
                 sheet={bookSheet}
                 locked={false}
+                signatures={signatures}
+                itemsById={itemsById}
                 receivedBy={receivedBy}
                 nameSuggestions={nameSuggestions}
                 onOpenBill={ref => navigate(`/${activePlatform}/estimate/view/${ref}`)}
@@ -658,7 +758,7 @@ export default function ClientStatement() {
               />
             </div>
           )
-        ) : !page || pageLoading ? (
+        ) : !sheetReady ? (
           <div style={{ textAlign: 'center', padding: 20 }}>Loading...</div>
         ) : (
           <div ref={sheetRef}>
@@ -666,7 +766,10 @@ export default function ClientStatement() {
               client={client}
               rows={pageRows}
               oldBalance={pageOldBalance}
+              closingBalance={sheetClosing}
+              closingGst={sheetGst}
               itemsById={itemsById}
+              signatures={signatures}
               receivedBy={receivedBy}
               nameSuggestions={nameSuggestions}
               onOpenBill={ref => navigate(`/${activePlatform}/estimate/view/${ref}`)}
@@ -696,6 +799,7 @@ export default function ClientStatement() {
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Amount (₹)</label>
                 <input type="number" step="0.01" value={payAmount} onChange={e => setPayAmount(e.target.value)} required autoFocus style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: 4 }} />
               </div>
+              <PaymentGstField {...payGst.props} amount={payAmount} balance={fullBalance} />
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Payment Mode</label>
                 <select value={payMode} onChange={e => setPayMode(e.target.value)} style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: 4 }}>
@@ -761,7 +865,7 @@ function ReceivedByEditor({ initial, suggestions, onSave, onCancel }) {
 // The sheet itself: what the party sees. No summary boxes, filters or buttons.
 // Edit controls carry the `no-export` class and are skipped when exporting.
 // `onOpenBill` / `onSaveReceivedBy` are optional.
-export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy = {}, nameSuggestions = [], onOpenBill, onSaveReceivedBy, onEditPayment }) {
+export function StatementSheet({ client, rows, oldBalance, closingBalance, closingGst = null, itemsById, receivedBy = {}, nameSuggestions = [], signatures = {}, onOpenBill, onSaveReceivedBy, onEditPayment }) {
   const [editingName, setEditingName] = useState(null)
   const cell = { border: '1px solid #000', padding: '3px 6px', fontSize: 13, verticalAlign: 'top' }
   const num = { ...cell, textAlign: 'right', whiteSpace: 'nowrap' }
@@ -798,7 +902,8 @@ export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy
           <tr key={`${key}-name`}>
             <td style={cell}>{dateCell()}</td>
             <td style={{ ...cell, color: '#be185d', fontWeight: 700 }} colSpan={4}>
-              {name}
+              {signedNameText(name, signatures[r.ref]?.signer_name)}
+              <SignatureOnLine sig={signatures[r.ref]} items={itemsById[r.ref]} />
               {onSaveReceivedBy && (
                 <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 8, padding: '0 6px' }}
                   title="Edit delivery name" onClick={() => setEditingName(r.ref)}>✎</button>
@@ -840,7 +945,7 @@ export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy
         out.push(
           <tr key={`${key}-${it.id}`} {...rowProps}>
             <td style={cell}>{dateCell()}</td>
-            <td style={cell}>{name}</td>
+            <td style={cell}>{name}{itemIsGst(it) && <GstTag amount={1} gst={1} />}</td>
             <td style={num}>{qty} {pieces ? 'Nos.' : (it.unit_snapshot || '')}</td>
             <td style={num}>{money(it.rate)}</td>
             <td style={num}>{money(it.amount)}</td>
@@ -857,7 +962,7 @@ export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy
         label = `Sales Return #${formatBillNumber(r.billNumber)}${r.isDeleted ? ' (deleted)' : ''}`
         amount = `-${money(r.credit)}`
       } else if (r.kind === 'PAYMENT') {
-        label = [r.paymentMode || r.description || 'Payment', r.reference].filter(Boolean).join(' · ')
+        label = paymentLabel(r)
         amount = `-${money(r.credit)}`
       } else if (r.kind === 'MANUAL_DEBIT') {
         label = [r.description || 'Debit', r.paymentMode].filter(Boolean).join(' · ')
@@ -871,6 +976,7 @@ export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy
           <td style={cell}>{dateCell()}</td>
           <td style={{ ...cell, ...(r.isDeleted ? { color: '#991b1b' } : {}) }}>
             {label}
+            <GstTag amount={Number(r.debit) - Number(r.credit)} gst={rowGst(r, itemsById)} />
             {onEditPayment && (r.kind === 'PAYMENT' || r.kind === 'MANUAL_DEBIT') && (
               <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 8, padding: '0 6px' }}
                 title="Edit payment" onClick={e => { e.stopPropagation(); onEditPayment(r.ref) }}>✎</button>
@@ -928,6 +1034,7 @@ export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy
           )}
         </tbody>
       </table>
+      {closingGst !== null && <GstOutstanding total={closingBalance} gst={closingGst} />}
     </div>
   )
 }

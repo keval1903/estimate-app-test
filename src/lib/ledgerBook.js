@@ -17,6 +17,7 @@
 // history: buildStatement({ client, estimates, payments }).rows
 
 import { normalizeDateString } from './statementCalc.js'
+import { itemIsGst, billGstAmount } from './gstSplit.js'
 
 export const LINES_PER_SHEET = 25
 
@@ -54,9 +55,28 @@ function itemLine(it) {
 
 /**
  * The printable lines of one statement row (without balances).
- * Every row ends with its own TOTAL line.
+ * Every row ends with its own TOTAL line. A line on the GST side also carries `gst`: how much
+ * it changes the GST balance (same sign as `amount`).
  */
 export function rowLines(row, itemsById = {}, receivedBy = {}) {
+  const lines = plainRowLines(row, itemsById, receivedBy)
+  const items = itemsById[row.ref] || []
+  return lines.map(l => {
+    let gst = 0
+    if (l.type === 'ITEM') gst = itemIsGst(items[l.srNo - 1]) ? l.amount : 0
+    else if (l.type === 'DELETED_BILL') gst = billGstAmount(items)
+    else if (l.type === 'RETURN') gst = -billGstAmount(items)
+    else if (l.type === 'OPENING') gst = num(row.gstAmount)
+    else if (l.type === 'PAYMENT' || l.type === 'MANUAL_DEBIT') gst = -num(row.gstAmount)
+    return gst ? { ...l, gst: round2(gst) } : l
+  })
+}
+
+/** How much one statement row changes the GST balance. */
+export const rowGst = (row, itemsById = {}) =>
+  round2(rowLines(row, itemsById).reduce((s, l) => s + (l.gst || 0), 0))
+
+function plainRowLines(row, itemsById = {}, receivedBy = {}) {
   const key = rowKey(row)
   const base = { rowKey: key, ref: row.ref || null, date: normalizeDateString(row.date), kind: row.kind }
   if (row.kind === 'BILL' && receivedBy[row.ref]) base.deliveryName = receivedBy[row.ref]
@@ -127,17 +147,26 @@ function sortedRows(rows) {
  * all of it when done, otherwise its first `part` lines.
  */
 export function balanceAtCursor(rows, cursor, itemsById = {}, receivedBy = {}) {
+  return totalsAtCursor(rows, cursor, itemsById, receivedBy).bal
+}
+
+function totalsAtCursor(rows, cursor, itemsById, receivedBy) {
   let bal = 0
+  let gst = 0
   for (const { r, k } of sortedRows(rows)) {
     const c = cmp(k, cursor.rowKey)
     if (c < 0 || (c === 0 && cursor.done)) {
       bal = round2(bal + num(r.debit) - num(r.credit))
+      gst = round2(gst + rowGst(r, itemsById))
     } else if (c === 0) {
       const ls = rowLines(r, itemsById, receivedBy)
-      for (const l of ls.slice(0, cursor.part)) bal = round2(bal + l.amount)
+      for (const l of ls.slice(0, cursor.part)) {
+        bal = round2(bal + l.amount)
+        gst = round2(gst + (l.gst || 0))
+      }
     }
   }
-  return bal
+  return { bal, gst }
 }
 
 /** The starting point of a book that covers the whole history (sheet 1 = first entry). */
@@ -160,13 +189,14 @@ export function liveLines(rows, anchor, itemsById = {}, receivedBy = {}) {
   const out = []
   let bal = round2(num(anchor.closingBalance))
 
-  const actual = balanceAtCursor(rows, cursor, itemsById, receivedBy)
+  const { bal: actual, gst: gstBefore } = totalsAtCursor(rows, cursor, itemsById, receivedBy)
+  let gst = gstBefore
   const diff = round2(actual - bal)
   if (diff !== 0) {
     const base = { rowKey: '~correction', ref: null, date: '', kind: 'CORRECTION', synthetic: true }
     bal = round2(bal + diff)
-    out.push({ ...base, type: 'CORRECTION', label: 'Correction to earlier sheets', amount: diff, part: 0, balance: bal })
-    out.push({ ...base, type: 'TOTAL', amount: 0, part: 1, balance: bal })
+    out.push({ ...base, type: 'CORRECTION', label: 'Correction to earlier sheets', amount: diff, part: 0, balance: bal, gstBalance: gst })
+    out.push({ ...base, type: 'TOTAL', amount: 0, part: 1, balance: bal, gstBalance: gst })
   }
 
   for (const { r, k } of sortedRows(rows)) {
@@ -176,7 +206,8 @@ export function liveLines(rows, anchor, itemsById = {}, receivedBy = {}) {
     if (c === 0) ls = ls.slice(Math.min(cursor.part, ls.length - 1)) // clamp: the TOTAL always remains
     for (const l of ls) {
       bal = round2(bal + l.amount)
-      out.push({ ...l, rowLineCount: ls[ls.length - 1].part + 1, balance: bal })
+      gst = round2(gst + (l.gst || 0))
+      out.push({ ...l, rowLineCount: ls[ls.length - 1].part + 1, balance: bal, gstBalance: gst })
     }
   }
   return out
@@ -186,6 +217,7 @@ export function liveLines(rows, anchor, itemsById = {}, receivedBy = {}) {
  * Split lines into sheets.
  * Returns [{ sheetNo, openingBalance, lines, closingBalance, full, endCursor }].
  * The last sheet is the current (not full) one; it may be empty.
+ * closingGst = GST part of closingBalance; hasGst = the account has had GST up to this sheet.
  */
 export function paginate(lines, { openingBalance, firstSheetNo, startCursor, linesPerSheet = LINES_PER_SHEET }) {
   const slots = linesPerSheet - 1
@@ -194,6 +226,8 @@ export function paginate(lines, { openingBalance, firstSheetNo, startCursor, lin
   let cursor = startCursor
   let bal = round2(num(openingBalance))
   let lastRowOnSheet = null
+  let gst = lines.length ? round2(lines[0].gstBalance - (lines[0].gst || 0)) : 0
+  let hasGst = gst !== 0
 
   const open = () => {
     sheet = { sheetNo: firstSheetNo + sheets.length, openingBalance: bal, lines: [], closingBalance: bal, full: false, endCursor: cursor }
@@ -202,6 +236,8 @@ export function paginate(lines, { openingBalance, firstSheetNo, startCursor, lin
   const close = (full) => {
     sheet.full = full
     sheet.closingBalance = bal
+    sheet.closingGst = gst
+    sheet.hasGst = hasGst
     sheet.endCursor = cursor
     sheets.push(sheet)
     sheet = null
@@ -236,6 +272,8 @@ export function paginate(lines, { openingBalance, firstSheetNo, startCursor, lin
     lastRowOnSheet = l.rowKey
     sheet.lines.push(placed)
     bal = l.balance
+    gst = l.gstBalance
+    if (l.gst) hasGst = true
     if (!l.synthetic) cursor = { rowKey: l.rowKey, part: l.part + 1, done: l.part + 1 >= l.rowLineCount }
     i++
     if (sheet.lines.length === slots) close(true)

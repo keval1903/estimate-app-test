@@ -2,6 +2,7 @@ import { useEffect, useState, useRef, useMemo } from 'react'
 import { flushSync } from 'react-dom'
 import { useNavigate, useParams } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
+import { itemIsGst } from '../lib/gstSplit'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
@@ -9,6 +10,7 @@ import { formatBillNumber, todayIST } from '../lib/formatters'
 import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
 import { linkEstimateSite } from '../lib/siteLink.js'
 import { fetchProductMap } from '../lib/stockUtils.js'
+import DeliverySignature from '../components/DeliverySignature.jsx'
 
 
 function getInternalItemName(item, docType) {
@@ -618,6 +620,10 @@ export default function EstimateView() {
         </button>
       </div>
 
+      {estimate.type === 'ESTIMATE' && (
+        <DeliverySignature estimate={estimate} items={items} platform={activePlatform} isAdmin={role === 'ADMIN'} showToast={showToast} />
+      )}
+
       {/* ── ESTIMATE PREVIEW ── */}
       <div id="print-area" style={{ padding: '16px 8px 100px', background: 'var(--bg)', display: 'flex', justifyContent: 'center', overflow: 'hidden' }}>
         <div ref={containerRef} style={{ width: '100%', maxWidth: paperSize === 'a5' ? '529px' : '763px', minWidth: 0, height: previewHeight ? previewHeight * (exporting || isExportingSingleImage ? 1 : scale) : 'auto' }}>
@@ -755,6 +761,7 @@ export default function EstimateView() {
                                 {isChallanMode && it.alternative_code_snapshot
                                   ? it.alternative_code_snapshot
                                   : `${getInternalItemName(it, estimate.type)}${it.remark ? ` - ${it.remark}` : ''}`}
+                                {!isChallanMode && itemIsGst(it) && <b style={{ fontSize: 10 }}> (GST)</b>}
                               </td>
                               <td style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center', fontSize: 12 }}>
                                 {(() => {
