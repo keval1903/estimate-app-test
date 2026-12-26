@@ -6,6 +6,7 @@ import { sheetLabel } from '../lib/ledgerBook'
 import { GstTag, GstOutstanding } from './GstSplit.jsx'
 import { SignatureOnLine } from './DeliverySignature.jsx'
 import { signedNameText } from '../lib/signature'
+import { paymentLabel, paymentRemark } from '../lib/paymentLabel'
 
 const money = n => {
   const v = Number(n) || 0
@@ -31,7 +32,7 @@ function lineLabel(l) {
     case 'DELETED_BILL': return `Bill #${formatBillNumber(l.billNumber)} (deleted)`
     case 'RETURN_HEAD': return `Sales Return #${formatBillNumber(l.billNumber)}`
     case 'RETURN': return `Sales Return #${formatBillNumber(l.billNumber)}${l.isDeleted ? ' (deleted)' : ''}`
-    case 'PAYMENT': return [l.paymentMode || l.description || 'Payment', l.reference].filter(Boolean).join(' · ')
+    case 'PAYMENT': return paymentLabel(l)
     case 'MANUAL_DEBIT': return [l.description || 'Debit', l.paymentMode].filter(Boolean).join(' · ')
     case 'TOTAL': return 'Total'
     default: return ''
@@ -112,7 +113,7 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
       <tr key={key} {...rowProps}>
         <td style={{ ...cell, textAlign: 'center' }}>{isItem ? l.srNo : ''}</td>
         <td style={cell}>{date}</td>
-        <td style={{ ...cell, ...(l.type === 'DELETED_BILL' || l.isDeleted ? { color: '#991b1b' } : {}), ...(l.type === 'CORRECTION' ? { fontStyle: 'italic' } : {}) }}>
+        <td style={{ ...cell, ...(l.type === 'DELETED_BILL' || l.isDeleted ? { color: '#991b1b' } : {}), ...(l.type === 'CORRECTION' ? { fontStyle: 'italic' } : {}), ...(l.type === 'PAYMENT' && paymentRemark(l) ? { whiteSpace: 'normal', overflowWrap: 'break-word' } : {}) }}>
           {lineLabel(l)}
           <GstTag amount={l.amount} gst={l.gst} />
           {onEditPayment && !locked && (l.type === 'PAYMENT' || l.type === 'MANUAL_DEBIT') && (
