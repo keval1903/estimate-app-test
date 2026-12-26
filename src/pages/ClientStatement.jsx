@@ -28,7 +28,7 @@ import { GstTag, GstOutstanding, sideText } from '../components/GstSplit.jsx'
 import { itemIsGst, splitBalance } from '../lib/gstSplit'
 import { SignatureOnLine } from '../components/DeliverySignature.jsx'
 import { signedNameText, signatureTableMissing } from '../lib/signature'
-import PaymentLabel, { FINAL_TOTAL_COLOR } from '../components/PaymentLabel.jsx'
+import PaymentLabel, { lastTotalColor } from '../components/PaymentLabel.jsx'
 
 const PIECE_TYPES = ['SQFT', 'INCH', 'FEET']
 const EST_COLUMNS = 'id, bill_number, bill_date, type, grand_total, is_archived, created_at, site_name'
@@ -994,7 +994,7 @@ export function StatementSheet({ client, rows, oldBalance, closingBalance, closi
         <td style={cell} />
         <td style={cell}>Total</td>
         <td style={num} /><td style={num} />
-        <td style={idx === rows.length - 1 ? { ...num, background: FINAL_TOTAL_COLOR } : num}>{money(r.balance)}</td>
+        <td style={idx === rows.length - 1 ? { ...num, background: lastTotalColor(closingGst !== null) } : num}>{money(r.balance)}</td>
       </tr>
     )
   })

@@ -7,7 +7,7 @@ import { GstTag, GstOutstanding } from './GstSplit.jsx'
 import { SignatureOnLine } from './DeliverySignature.jsx'
 import { signedNameText } from '../lib/signature'
 import { paymentLabel, paymentRemark } from '../lib/paymentLabel'
-import PaymentLabel, { FINAL_TOTAL_COLOR } from './PaymentLabel.jsx'
+import PaymentLabel, { lastTotalColor } from './PaymentLabel.jsx'
 
 const money = n => {
   const v = Number(n) || 0
@@ -77,7 +77,7 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
           <td style={cell} /><td style={cell} />
           <td style={cell}>Total</td>
           <td style={num} /><td style={num} />
-          <td style={idx === finalTotal ? { ...num, background: FINAL_TOTAL_COLOR } : num}>{money(l.balance)}</td>
+          <td style={idx === finalTotal ? { ...num, background: lastTotalColor(sheet.hasGst) } : num}>{money(l.balance)}</td>
         </tr>
       )
       return
