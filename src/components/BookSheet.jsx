@@ -7,7 +7,7 @@ import { GstTag, GstOutstanding } from './GstSplit.jsx'
 import { SignatureOnLine } from './DeliverySignature.jsx'
 import { signedNameText } from '../lib/signature'
 import { paymentLabel, paymentRemark } from '../lib/paymentLabel'
-import PaymentLabel, { lastTotalColor } from './PaymentLabel.jsx'
+import PaymentLabel, { TOTAL_COLOR } from './PaymentLabel.jsx'
 
 const money = n => {
   const v = Number(n) || 0
@@ -59,7 +59,6 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
   const lastDate = dated[dated.length - 1]?.date
   const canEditName = !locked && onSaveReceivedBy
 
-  const finalTotal = sheet.lines.map(l => l.type).lastIndexOf('TOTAL')
   const out = []
   let prevRow = null
   sheet.lines.forEach((l, idx) => {
@@ -77,7 +76,7 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
           <td style={cell} /><td style={cell} />
           <td style={cell}>Total</td>
           <td style={num} /><td style={num} />
-          <td style={idx === finalTotal ? { ...num, background: lastTotalColor(sheet.hasGst) } : num}>{money(l.balance)}</td>
+          <td style={{ ...num, background: TOTAL_COLOR }}>{money(l.balance)}</td>
         </tr>
       )
       return
