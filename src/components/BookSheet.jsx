@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { formatBillNumber } from '../lib/formatters'
 import { sheetLabel } from '../lib/ledgerBook'
+import { GstTag, GstOutstanding } from './GstSplit.jsx'
 
 const money = n => {
   const v = Number(n) || 0
@@ -109,6 +110,7 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
         <td style={cell}>{date}</td>
         <td style={{ ...cell, ...(l.type === 'DELETED_BILL' || l.isDeleted ? { color: '#991b1b' } : {}), ...(l.type === 'CORRECTION' ? { fontStyle: 'italic' } : {}) }}>
           {lineLabel(l)}
+          <GstTag amount={l.amount} gst={l.gst} />
           {onEditPayment && !locked && (l.type === 'PAYMENT' || l.type === 'MANUAL_DEBIT') && (
             <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 6, padding: '0 4px', fontSize: 11, lineHeight: 1.2, minHeight: 0 }}
               title="Edit payment" onClick={e => { e.stopPropagation(); onEditPayment(l.ref) }}>✎</button>
@@ -167,6 +169,7 @@ export default function BookSheet({ client, sheet, locked, receivedBy = {}, name
           {out}
         </tbody>
       </table>
+      {sheet.hasGst && <GstOutstanding total={sheet.closingBalance} gst={sheet.closingGst} />}
     </div>
   )
 }

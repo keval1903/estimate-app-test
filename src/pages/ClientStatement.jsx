@@ -21,9 +21,11 @@ import { useToast } from '../hooks/useToast.jsx'
 import { supabase } from '../lib/supabase'
 import { formatBillNumber } from '../lib/formatters'
 import { buildStatement } from '../lib/statementCalc'
-import { computeBook, historyStartAnchor, sheetLabel, rowNeedsItems } from '../lib/ledgerBook'
+import { computeBook, historyStartAnchor, sheetLabel, rowNeedsItems, rowGst } from '../lib/ledgerBook'
 import BookSheet from '../components/BookSheet.jsx'
 import PaymentGstField, { usePaymentGst } from '../components/PaymentGstField.jsx'
+import { GstTag, GstOutstanding, sideText } from '../components/GstSplit.jsx'
+import { itemIsGst, splitBalance } from '../lib/gstSplit'
 
 const PIECE_TYPES = ['SQFT', 'INCH', 'FEET']
 const EST_COLUMNS = 'id, bill_number, bill_date, type, grand_total, is_archived, created_at, site_name'
@@ -196,9 +198,17 @@ export default function ClientStatement() {
     const next = { ...itemsRef.current }
     for (let i = 0; i < missing.length; i += 100) {
       const chunk = missing.slice(i, i + 100)
-      const data = await fetchAll(() => supabase.from('estimate_items')
-        .select(ITEM_COLUMNS).in('estimate_id', chunk)
+      const loadItems = cols => fetchAll(() => supabase.from('estimate_items')
+        .select(cols).in('estimate_id', chunk)
         .order('estimate_id').order('serial_number').order('id'))
+      let data
+      try {
+        data = await loadItems(activePlatform === 'ccai' ? `${ITEM_COLUMNS}, gst_included` : ITEM_COLUMNS)
+      } catch (e) {
+        // Column not created yet (34_item_gst.sql not run): carry on without GST ticks.
+        if (e?.code !== '42703' && !/gst_included/.test(e?.message || '')) throw e
+        data = await loadItems(ITEM_COLUMNS)
+      }
       for (const mid of chunk) next[mid] = []
       for (const it of data) next[it.estimate_id].push(it)
     }
@@ -250,7 +260,9 @@ export default function ClientStatement() {
     if (!bookMode || !allowed) return
     let cancelled = false
     async function loadBookItems() {
-      const ids = fullRows.filter(rowNeedsItems).map(r => r.ref)
+      // Deleted bills print no items, but their GST part still counts in the split (CCAI).
+      const needed = r => activePlatform === 'ccai' ? r.kind === 'BILL' || r.kind === 'RETURN' : rowNeedsItems(r)
+      const ids = fullRows.filter(needed).map(r => r.ref)
       if (ids.some(mid => !(mid in itemsRef.current))) setBookLoading(true)
       try {
         await ensureItems(ids)
@@ -271,6 +283,14 @@ export default function ClientStatement() {
     if (!bookMode || !bookItemsReady) return []
     return computeBook({ rows: fullRows, itemsById, receivedBy, anchor: historyStartAnchor(1) })
   }, [bookMode, bookItemsReady, fullRows, itemsById, receivedBy])
+
+  // GST side of the balance: whole account, or up to the "To" date when a filter is applied.
+  const gstUpTo = useMemo(() => {
+    if (!client || !bookItemsReady) return { gst: 0, hasGst: false }
+    const upTo = toDate ? buildStatement({ client, estimates, payments, toDate }).rows : fullRows
+    const parts = upTo.map(r => rowGst(r, itemsById))
+    return { gst: Math.round(parts.reduce((s, g) => s + g, 0) * 100) / 100, hasGst: parts.some(g => g !== 0) }
+  }, [client, estimates, payments, toDate, fullRows, itemsById, bookItemsReady])
 
   const sheetIdx = sheets.length ? Math.min(bookIdx ?? sheets.length - 1, sheets.length - 1) : -1
   const bookSheet = sheetIdx >= 0 ? sheets[sheetIdx] : null
@@ -515,7 +535,8 @@ export default function ClientStatement() {
   })
 
   const handleWhatsApp = () => {
-    const text = `${client?.name || ''}\nTotal: ₹${money(sheetClosing)}`
+    const split = sheetGst === null ? null : splitBalance(sheetClosing, sheetGst)
+    const text = `${client?.name || ''}\n${split ? `Normal: ₹${sideText(split.normal)}\nGST: ₹${sideText(split.gst)}\n` : ''}Total: ₹${money(sheetClosing)}`
     let phone = client?.mobile ? String(client.mobile).replace(/\D/g, '') : ''
     if (phone.length === 10) phone = '91' + phone
     const waUrl = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`
@@ -580,7 +601,10 @@ export default function ClientStatement() {
   const received = rows.reduce((s, r) => s + Number(r.credit || 0), 0)
   const adjustments = rows.reduce((s, r) => s + (r.isAdjustment ? Number(r.credit || 0) - Number(r.debit || 0) : 0), 0)
 
-  const sheetReady = bookView ? !!bookSheet && !bookLoading : !!page && !pageLoading
+  const sheetReady = bookView ? !!bookSheet && !bookLoading : !!page && !pageLoading && bookItemsReady
+  // GST part of the sheet being shared (null for clients without GST).
+  const sheetGst = bookView ? (bookSheet?.hasGst ? bookSheet.closingGst : null) : (gstUpTo.hasGst ? gstUpTo.gst : null)
+  const closingSplit = gstUpTo.hasGst ? splitBalance(closing, gstUpTo.gst) : null
 
 
   let body
@@ -639,7 +663,8 @@ export default function ClientStatement() {
           <SummaryBox label="Old balance" value={oldBalance} />
           <SummaryBox label="Billed" value={billed} />
           <SummaryBox label="Received" value={received} note={adjustments ? `incl. adjustments ₹${money(adjustments)}` : ''} />
-          <SummaryBox label="Closing balance" value={closing} strong />
+          <SummaryBox label="Closing balance" value={closing} strong
+            note={closingSplit ? `Normal ₹${sideText(closingSplit.normal)} · GST ₹${sideText(closingSplit.gst)}` : ''} />
         </div>
 
           <div className="card" style={{ padding: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 12 }}>
@@ -692,7 +717,7 @@ export default function ClientStatement() {
               />
             </div>
           )
-        ) : !page || pageLoading ? (
+        ) : !sheetReady ? (
           <div style={{ textAlign: 'center', padding: 20 }}>Loading...</div>
         ) : (
           <div ref={sheetRef}>
@@ -700,6 +725,8 @@ export default function ClientStatement() {
               client={client}
               rows={pageRows}
               oldBalance={pageOldBalance}
+              closingBalance={sheetClosing}
+              closingGst={sheetGst}
               itemsById={itemsById}
               receivedBy={receivedBy}
               nameSuggestions={nameSuggestions}
@@ -796,7 +823,7 @@ function ReceivedByEditor({ initial, suggestions, onSave, onCancel }) {
 // The sheet itself: what the party sees. No summary boxes, filters or buttons.
 // Edit controls carry the `no-export` class and are skipped when exporting.
 // `onOpenBill` / `onSaveReceivedBy` are optional.
-export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy = {}, nameSuggestions = [], onOpenBill, onSaveReceivedBy, onEditPayment }) {
+export function StatementSheet({ client, rows, oldBalance, closingBalance, closingGst = null, itemsById, receivedBy = {}, nameSuggestions = [], onOpenBill, onSaveReceivedBy, onEditPayment }) {
   const [editingName, setEditingName] = useState(null)
   const cell = { border: '1px solid #000', padding: '3px 6px', fontSize: 13, verticalAlign: 'top' }
   const num = { ...cell, textAlign: 'right', whiteSpace: 'nowrap' }
@@ -875,7 +902,7 @@ export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy
         out.push(
           <tr key={`${key}-${it.id}`} {...rowProps}>
             <td style={cell}>{dateCell()}</td>
-            <td style={cell}>{name}</td>
+            <td style={cell}>{name}{itemIsGst(it) && <GstTag amount={1} gst={1} />}</td>
             <td style={num}>{qty} {pieces ? 'Nos.' : (it.unit_snapshot || '')}</td>
             <td style={num}>{money(it.rate)}</td>
             <td style={num}>{money(it.amount)}</td>
@@ -906,6 +933,7 @@ export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy
           <td style={cell}>{dateCell()}</td>
           <td style={{ ...cell, ...(r.isDeleted ? { color: '#991b1b' } : {}) }}>
             {label}
+            <GstTag amount={Number(r.debit) - Number(r.credit)} gst={rowGst(r, itemsById)} />
             {onEditPayment && (r.kind === 'PAYMENT' || r.kind === 'MANUAL_DEBIT') && (
               <button className="no-export btn btn-ghost btn-sm" style={{ marginLeft: 8, padding: '0 6px' }}
                 title="Edit payment" onClick={e => { e.stopPropagation(); onEditPayment(r.ref) }}>✎</button>
@@ -963,6 +991,7 @@ export function StatementSheet({ client, rows, oldBalance, itemsById, receivedBy
           )}
         </tbody>
       </table>
+      {closingGst !== null && <GstOutstanding total={closingBalance} gst={closingGst} />}
     </div>
   )
 }

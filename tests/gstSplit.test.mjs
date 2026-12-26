@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { itemIsGst, billGstAmount, gstBalance, splitBalance, paymentGstPart, paymentKind } from '../src/lib/gstSplit.js'
 import { buildStatement } from '../src/lib/statementCalc.js'
+import { computeBook, historyStartAnchor, rowGst } from '../src/lib/ledgerBook.js'
 
 const item = (amount, gst) => ({ amount, gst_included: gst })
 const near = (a, b) => Math.abs(a - b) < 0.005
@@ -123,4 +124,34 @@ test('a saved payment opens with the choice that was made', () => {
   assert.equal(paymentKind({ amount: '500.00', gst_amount: '500.00' }), 'GST')
   assert.equal(paymentKind({ amount: 500, gst_amount: 200 }), 'SPLIT')
   assert.equal(paymentKind({ amount: -500, gst_amount: -500 }), 'GST')
+})
+
+test('statement sheets: running GST side matches the split at the end of every sheet', () => {
+  let seed = 11
+  const r = () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296
+  const pick = a => a[Math.floor(r() * a.length)]
+  for (let n = 0; n < 300; n++) {
+    const opG = pick([0, 0, 500]), d = { client: { opening_balance: pick([0, 1000]), opening_balance_gst: opG, created_at: '2026-01-01' }, estimates: [], itemsById: {}, payments: [] }
+    const anyGst = r() < 0.7
+    for (let k = 0; k < 12; k++) {
+      const type = pick(['ESTIMATE', 'ESTIMATE', 'ESTIMATE', 'DELETED_ESTIMATE', 'RETURN', 'DELETED_RETURN'])
+      const items = Array.from({ length: 1 + Math.floor(r() * 9) }, (_, i) => ({ id: `${k}-${i}`, product_name_snapshot: 'X', quantity: 1, rate: 1, amount: 10 + Math.floor(r() * 900), gst_included: anyGst && r() < 0.4 }))
+      d.itemsById['e' + k] = items
+      d.estimates.push({ id: 'e' + k, bill_number: k + 1, bill_date: `2026-02-${String(1 + k).padStart(2, '0')}`, type, grand_total: items.reduce((s, i) => s + i.amount, 0) + pick([0, 0, 18]) })
+      const amount = pick([1, 1, -1]) * (5 + Math.floor(r() * 500))
+      d.payments.push({ id: 'p' + k, payment_date: `2026-02-${String(1 + k).padStart(2, '0')}`, amount, gst_amount: anyGst ? pick([null, amount, Math.sign(amount) * 2]) : null })
+    }
+    const st = buildStatement(d), sheets = computeBook({ rows: st.rows, itemsById: d.itemsById, anchor: historyStartAnchor(1) })
+    const last = sheets[sheets.length - 1], g = gstBalance(d)
+    assert.ok(near(last.closingBalance, st.closingBalance))
+    assert.ok(near(last.closingGst, g.gst), `#${n} ${last.closingGst} vs ${g.gst}`)
+    assert.ok(near(st.rows.reduce((s, x) => s + rowGst(x, d.itemsById), 0), g.gst))
+    if (!g.hasGst) assert.ok(sheets.every(s => !s.hasGst && s.closingGst === 0))
+    // Same lines on every sheet with and without the GST information.
+    const plain = computeBook({ rows: buildStatement({ ...d, client: { ...d.client, opening_balance_gst: null }, payments: d.payments.map(p => ({ ...p, gst_amount: null })) }).rows, itemsById: Object.fromEntries(Object.entries(d.itemsById).map(([k, v]) => [k, v.map(i => ({ ...i, gst_included: null }))])), anchor: historyStartAnchor(1) })
+    if (d.client.opening_balance || !opG) assert.deepEqual(sheets.map(s => s.lines.map(l => [l.type, l.balance])), plain.map(s => s.lines.map(l => [l.type, l.balance])))
+    // Each sheet: GST side = everything up to its last line.
+    let run = 0
+    for (const s of sheets) { for (const l of s.lines) run += l.repeated ? 0 : (l.gst || 0); assert.ok(near(run, s.closingGst)) }
+  }
 })
