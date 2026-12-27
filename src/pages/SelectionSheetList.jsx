@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
+import { fetchAll } from '../lib/fetchAll.js'
 
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 import { extractImageUrls, deleteImagesFromStorage } from '../lib/imageCleanup'
@@ -21,13 +22,12 @@ export default function SelectionSheetList() {
   async function fetchSheets() {
     setLoading(true)
     try {
-      const { data, error } = await supabase
+      setSheets(await fetchAll(() => supabase
         .from('selection_sheets')
         .select('*')
         .eq('platform', activePlatform)
-          .order('updated_at', { ascending: false })
-      if (error) throw error
-      setSheets(data || [])
+        .order('updated_at', { ascending: false })
+        .order('id')))
     } catch (e) {
       alert('Error fetching sheets: ' + e.message)
     } finally {

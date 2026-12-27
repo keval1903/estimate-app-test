@@ -132,6 +132,7 @@ export default function LamineaCodes() {
               )
             `)
             .order('alternative_code', { ascending: true })
+            .order('id')
         ),
         fetchAll(() =>
           supabase
@@ -142,6 +143,7 @@ export default function LamineaCodes() {
             .not('product_code', 'is', null)
             .neq('product_code', '')
             .order('product_name', { ascending: true })
+            .order('id')
         )
       ])
 

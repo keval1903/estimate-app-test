@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { fetchAll } from '../lib/fetchAll.js'
 import { useAuth } from '../context/AuthContext';
 import { format, isValid } from 'date-fns';
 import { useEnquirySubscription } from '../hooks/useEnquirySubscription';
@@ -135,12 +136,12 @@ function CustomerDetail() {
       setEnquiries(enquiriesWithStock);
       setOrders(confirmedOrds);
 
-      const { data: msgs, error: msgErr } = await supabase
+      const msgs = await fetchAll(() => supabase
         .from('code_finder_messages')
         .select('*')
         .eq('code_finder_user_id', id)
-        .order('created_at', { ascending: true });
-      if (msgErr) throw msgErr;
+        .order('created_at', { ascending: true })
+        .order('id'));
       setMessages(msgs);
 
       // Fetch read cursor

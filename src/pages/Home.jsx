@@ -2,6 +2,7 @@ import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
+import { fetchAll } from '../lib/fetchAll.js'
 import { useAuth } from '../context/AuthContext'
 import { downloadExcelBackup } from '../lib/excelBackup'
 import SosWipeButton from '../components/SosWipeButton.jsx'
@@ -25,14 +26,11 @@ export default function Home() {
       })
 
     // Fetch low stock items count
-    supabase.from('products').select('stock, min_stock, has_stock')
-      .eq('has_stock', true)
-      .then(({ data }) => {
-        if (data) {
-          const count = data.filter(p => Number(p.stock || 0) < Number(p.min_stock ?? 5)).length
-          setLowStockCount(count)
-          }
-        })
+    fetchAll(() => supabase.from('products').select('id, stock, min_stock, has_stock').eq('has_stock', true).order('id'))
+      .then(data => {
+        setLowStockCount(data.filter(p => Number(p.stock || 0) < Number(p.min_stock ?? 5)).length)
+      })
+      .catch(e => console.error('Low stock count:', e))
     }, [activePlatform])
 
   useEffect(() => {

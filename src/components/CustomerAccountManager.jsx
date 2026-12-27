@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { fetchAll } from '../lib/fetchAll.js'
 import { rankByMatch } from '../lib/searchUtils';
 
 export function CustomerAccountManager({ customer, onUpdate }) {
@@ -86,13 +87,7 @@ export function CustomerAccountManager({ customer, onUpdate }) {
 
   const fetchClients = async () => {
     try {
-      const { data, error: err } = await supabase
-        .from('clients')
-        .select('id, name, mobile')
-        .eq('platform', 'laminea')
-        .order('name');
-      if (err) throw err;
-      setClients(data || []);
+      setClients(await fetchAll(() => supabase.from('clients').select('id, name, mobile').eq('platform', 'laminea').order('name').order('id')));
     } catch (err) {
       console.error("Error fetching clients:", err);
     }

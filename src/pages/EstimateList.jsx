@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
+import { chunks } from '../lib/fetchAll.js'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../hooks/useToast.jsx'
 import { restoreStockForEstimates, fetchProductMap } from '../lib/stockUtils.js'
@@ -41,6 +42,7 @@ export default function EstimateList() {
           .select('*')
           .eq('platform', activePlatform)
           .order('bill_number', { ascending: false })
+          .order('id')
           .range(from, to)
 
         if (activeTab === 'QUOTATION') {
@@ -112,36 +114,38 @@ export default function EstimateList() {
     setDeleting(true)
     const arr = Array.from(selectedIds)
 
-    const { data: estsToDelete } = await supabase.from('estimates').select('id, type, bill_number').in('id', arr).eq('platform', activePlatform);
+    for (const part of chunks(arr)) {
+      const { data: estsToDelete } = await supabase.from('estimates').select('id, type, bill_number').in('id', part).eq('platform', activePlatform);
 
-    if (estsToDelete && estsToDelete.length > 0) {
-      const softDeleteIds = [];
-      const hardDeleteIds = [];
-      const hardDeleteBillNumbers = [];
-      const returnSoftDeleteIds = [];
+      if (estsToDelete && estsToDelete.length > 0) {
+        const softDeleteIds = [];
+        const hardDeleteIds = [];
+        const hardDeleteBillNumbers = [];
+        const returnSoftDeleteIds = [];
 
-      for (const e of estsToDelete) {
-        if (e.type === 'QUOTATION' || !e.type) {
-          hardDeleteIds.push(e.id);
-          hardDeleteBillNumbers.push(e.bill_number);
-        } else if (e.type === 'RETURN') {
-          returnSoftDeleteIds.push(e.id);
-        } else {
-          softDeleteIds.push(e.id);
+        for (const e of estsToDelete) {
+          if (e.type === 'QUOTATION' || !e.type) {
+            hardDeleteIds.push(e.id);
+            hardDeleteBillNumbers.push(e.bill_number);
+          } else if (e.type === 'RETURN') {
+            returnSoftDeleteIds.push(e.id);
+          } else {
+            softDeleteIds.push(e.id);
+          }
         }
-      }
 
-      if (softDeleteIds.length > 0) {
-        await restoreStockForEstimates(softDeleteIds);
-        await supabase.from('estimates').update({ type: 'DELETED_ESTIMATE' }).in('id', softDeleteIds).eq('platform', activePlatform);
-      }
-      if (returnSoftDeleteIds.length > 0) {
-        await restoreStockForEstimates(returnSoftDeleteIds);
-        await supabase.from('estimates').update({ type: 'DELETED_RETURN' }).in('id', returnSoftDeleteIds).eq('platform', activePlatform);
-      }
-      if (hardDeleteIds.length > 0) {
-        await supabase.from('client_purchases').delete().in('bill_number', hardDeleteBillNumbers).eq('platform', activePlatform);
-        await supabase.from('estimates').delete().in('id', hardDeleteIds).eq('platform', activePlatform);
+        if (softDeleteIds.length > 0) {
+          await restoreStockForEstimates(softDeleteIds);
+          await supabase.from('estimates').update({ type: 'DELETED_ESTIMATE' }).in('id', softDeleteIds).eq('platform', activePlatform);
+        }
+        if (returnSoftDeleteIds.length > 0) {
+          await restoreStockForEstimates(returnSoftDeleteIds);
+          await supabase.from('estimates').update({ type: 'DELETED_RETURN' }).in('id', returnSoftDeleteIds).eq('platform', activePlatform);
+        }
+        if (hardDeleteIds.length > 0) {
+          await supabase.from('client_purchases').delete().in('bill_number', hardDeleteBillNumbers).eq('platform', activePlatform);
+          await supabase.from('estimates').delete().in('id', hardDeleteIds).eq('platform', activePlatform);
+        }
       }
     }
 

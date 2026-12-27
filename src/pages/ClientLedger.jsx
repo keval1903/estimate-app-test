@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, Fragment } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { usePlatform } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
+import { fetchAll, chunks } from '../lib/fetchAll.js'
 import { useAuth } from '../context/AuthContext'
 import { restoreStockForEstimates } from '../lib/stockUtils.js'
 import { formatBillNumber } from '../lib/formatters'
@@ -109,14 +110,15 @@ export default function ClientLedger() {
       setClient(cData)
 
       // Fetch all estimates AND quotations for this client
-      const { data: estData, error: estErr } = await supabase.from('estimates').select('*').eq('client_id', id).eq('platform', activePlatform)
-      if (estErr) throw estErr;
+      const estData = await fetchAll(() => supabase.from('estimates').select('*').eq('client_id', id).eq('platform', activePlatform).order('id'))
 
-      const { data: payData, error: payErr } = await supabase.from('payments').select('*').eq('client_id', id).eq('platform', activePlatform)
-      if (payErr) throw payErr;
+      const payData = await fetchAll(() => supabase.from('payments').select('*').eq('client_id', id).eq('platform', activePlatform).order('id'))
 
-      const { data: purData, error: purErr } = await supabase.from('client_purchases').select('*').eq('client_id', id).eq('platform', activePlatform).order('created_at', { ascending: false })
-      if (!purErr && purData) setPurchases(purData)
+      try {
+        setPurchases(await fetchAll(() => supabase.from('client_purchases').select('*').eq('client_id', id).eq('platform', activePlatform).order('created_at', { ascending: false }).order('id')))
+      } catch (purErr) {
+        console.error('Could not load purchases:', purErr)
+      }
 
       const activeEntries = []
       const archivedEntries = []
@@ -374,17 +376,20 @@ export default function ClientLedger() {
 
     let hasError = false
     try {
-      if (paymentIds.length > 0) {
-        const { error } = await supabase.from('payments').delete().in('id', paymentIds).eq('platform', activePlatform)
+      for (const ids of chunks(paymentIds)) {
+        const { error } = await supabase.from('payments').delete().in('id', ids).eq('platform', activePlatform)
         if (error) throw error
       }
       if (billIds.length > 0) {
-        await restoreStockForEstimates(billIds);
-        if (billNumbersToDelete.length > 0) {
-          await supabase.from('client_purchases').delete().in('bill_number', billNumbersToDelete).eq('platform', activePlatform);
+        for (const numbers of chunks(billNumbersToDelete)) {
+          await supabase.from('client_purchases').delete().in('bill_number', numbers).eq('platform', activePlatform);
         }
-        const { error } = await supabase.from('estimates').delete().in('id', billIds).eq('platform', activePlatform)
-        if (error) throw error
+        // Stock and delete go together per group, so trying again after a failure never adds stock twice.
+        for (const ids of chunks(billIds)) {
+          await restoreStockForEstimates(ids);
+          const { error } = await supabase.from('estimates').delete().in('id', ids).eq('platform', activePlatform)
+          if (error) throw error
+        }
       }
     } catch (e) {
       alert("Error deleting: " + e.message)
