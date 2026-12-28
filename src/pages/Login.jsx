@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 
@@ -7,6 +7,10 @@ import { setSessionExpiry, getNext5AM } from '../lib/sessionExpiry'
 
 export default function Login() {
   const navigate = useNavigate()
+  const location = useLocation()
+  // Came from a notification: go on to that enquiry after logging in. Anything else starts at home, as before.
+  const from = location.state?.from
+  const afterLogin = from?.startsWith('/laminea/customer-enquiries') ? from : '/'
   const { user } = useAuth()
   
   const [username, setUsername] = useState('')
@@ -16,7 +20,7 @@ export default function Login() {
 
   // If user is already logged in, redirect them immediately
   if (user) {
-    navigate('/', { replace: true })
+    navigate(afterLogin, { replace: true })
     return null
   }
 
@@ -77,7 +81,7 @@ export default function Login() {
       }
       
       localStorage.removeItem('login_in_progress')
-      navigate('/', { replace: true })
+      navigate(afterLogin, { replace: true })
     }
   }
 

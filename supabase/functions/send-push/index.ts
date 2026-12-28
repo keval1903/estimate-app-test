@@ -104,6 +104,20 @@ serve(async (req: Request) => {
       url = '/app/enquiries'
     }
 
+    // Staff: open the exact enquiry (or that customer's chat), not only the list.
+    if (url === '/laminea/customer-enquiries') {
+      const enquiryId = claim.event_payload?.enquiry_id
+      let customerId = claim.event_payload?.user_id
+      if (!customerId && enquiryId) {
+        const { data: enq } = await supabase.from('code_finder_enquiries')
+          .select('code_finder_user_id').eq('id', enquiryId).maybeSingle()
+        customerId = enq?.code_finder_user_id
+      }
+      if (customerId) {
+        url += `/${customerId}${enquiryId ? `?enquiry=${enquiryId}` : '?tab=chat'}`
+      }
+    }
+
     const pushPayload = JSON.stringify({
       title,
       body,
