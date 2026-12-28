@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useNavigate, useParams, useLocation } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
+import { fetchAll } from '../lib/fetchAll.js'
 import { useToast } from '../hooks/useToast.jsx'
 import { getMergedUnits } from '../constants/units.js'
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
@@ -495,8 +496,9 @@ export default function CreateEstimate() {
       }
     }
     loadProducts()
-    supabase.from('sites').select('*').eq('platform', activePlatform).order('site_name')
-      .then(({ data }) => setAllSites(data || []))
+    fetchAll(() => supabase.from('sites').select('*').eq('platform', activePlatform).order('site_name').order('id'))
+      .then(setAllSites)
+      .catch(e => console.error('Error loading site names', e))
     }, [activePlatform])
 
 
@@ -596,7 +598,8 @@ export default function CreateEstimate() {
 
     // Load clients for autocomplete
     async function loadClientNames() {
-      const { data: cData } = await supabase.from('clients').select('id, name, mobile, client_type, maintain_ledger').eq('platform', activePlatform)
+      const cData = await fetchAll(() => supabase.from('clients').select('id, name, mobile, client_type, maintain_ledger').eq('platform', activePlatform).order('id'))
+        .catch(e => { console.error('Error loading clients', e); return [] })
       // Every bill's client name (paged: one request returns at most 1000 rows).
       const eData = []
       for (let from = 0; ; from += 1000) {
@@ -608,8 +611,8 @@ export default function CreateEstimate() {
       }
       // Short term / Immediate names (table from 24_client_category.sql; ignored if not there yet).
       const catByName = new Map()
-      const { data: catData, error: catErr } = await supabase.from('client_categories').select('name, category').eq('platform', activePlatform)
-      if (!catErr) for (const c of catData || []) if (c.name) catByName.set(c.name.trim().toUpperCase(), c.category)
+      const catData = await fetchAll(() => supabase.from('client_categories').select('name, category').eq('platform', activePlatform).order('id')).catch(() => [])
+      for (const c of catData) if (c.name) catByName.set(c.name.trim().toUpperCase(), c.category)
       savedCategoryNamesRef.current = new Set(catByName.keys())
       const cmap = new Map()
       if (cData) cData.forEach(c => {
@@ -637,8 +640,8 @@ export default function CreateEstimate() {
       return
     }
     try {
-      const { data: estData } = await supabase.from('estimates').select('grand_total, type').eq('platform', activePlatform).eq('client_id', clientId).in('type', ['ESTIMATE', 'DELETED_ESTIMATE', 'RETURN', 'DELETED_RETURN'])
-      const { data: payData } = await supabase.from('payments').select('amount').eq('platform', activePlatform).eq('client_id', clientId)
+      const estData = await fetchAll(() => supabase.from('estimates').select('grand_total, type').eq('platform', activePlatform).eq('client_id', clientId).in('type', ['ESTIMATE', 'DELETED_ESTIMATE', 'RETURN', 'DELETED_RETURN']).order('id'))
+      const payData = await fetchAll(() => supabase.from('payments').select('amount').eq('platform', activePlatform).eq('client_id', clientId).order('id'))
       const { data: cData } = await supabase.from('clients').select('opening_balance').eq('platform', activePlatform).eq('id', clientId).single()
 
       const estTotal = (estData || []).filter(e => e.type === 'ESTIMATE' || e.type === 'DELETED_ESTIMATE').reduce((sum, e) => sum + Number(e.grand_total || 0), 0)
@@ -1573,8 +1576,8 @@ export default function CreateEstimate() {
         
         let saveBalance = Number(previousBalance) || 0;
         if (finalClientId) {
-          const { data: estData } = await supabase.from('estimates').select('grand_total, type, is_archived').eq('platform', activePlatform).eq('client_id', finalClientId).in('type', ['ESTIMATE', 'DELETED_ESTIMATE', 'RETURN', 'DELETED_RETURN'])
-          const { data: payData } = await supabase.from('payments').select('amount, is_archived').eq('platform', activePlatform).eq('client_id', finalClientId)
+          const estData = await fetchAll(() => supabase.from('estimates').select('grand_total, type, is_archived').eq('platform', activePlatform).eq('client_id', finalClientId).in('type', ['ESTIMATE', 'DELETED_ESTIMATE', 'RETURN', 'DELETED_RETURN']).order('id'))
+          const payData = await fetchAll(() => supabase.from('payments').select('amount, is_archived').eq('platform', activePlatform).eq('client_id', finalClientId).order('id'))
           const { data: cData } = await supabase.from('clients').select('opening_balance').eq('platform', activePlatform).eq('id', finalClientId).single()
           
           const estTotal = (estData || []).filter(e => !e.is_archived && (e.type === 'ESTIMATE' || e.type === 'DELETED_ESTIMATE')).reduce((sum, e) => sum + Number(e.grand_total || 0), 0)

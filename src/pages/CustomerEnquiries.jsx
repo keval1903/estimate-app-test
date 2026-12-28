@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { fetchAll } from '../lib/fetchAll.js'
 import { rankByMatch } from '../lib/searchUtils';
 import { useAuth } from '../context/AuthContext';
 import { format } from 'date-fns';
@@ -199,8 +200,8 @@ export default function CustomerEnquiries() {
         setCreateForm(prev => ({ ...prev, code_group_id: defaultGrp.id }));
       }
       // Fetch clients for dropdown
-      supabase.from('clients').select('id, name, mobile').eq('platform', 'laminea').order('name')
-        .then(({ data }) => setLamineaClients(data || []))
+      fetchAll(() => supabase.from('clients').select('id, name, mobile').eq('platform', 'laminea').order('name').order('id'))
+        .then(setLamineaClients)
         .catch(console.error);
     }
   }, [showCreateModal]);

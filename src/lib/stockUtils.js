@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import { fetchAll, chunks } from './fetchAll.js'
 
 // Load exactly the products used by the given items, keyed by id.
 // (Loading the whole products table returns at most 1000 rows in no fixed order,
@@ -18,12 +19,17 @@ export async function restoreStockForEstimates(estIds) {
   if (!estIds || estIds.length === 0) return;
   
   try {
-    const { data: items } = await supabase
-      .from('estimate_items')
-      .select('*, estimates(bill_number, site_name, type, platform)')
-      .in('estimate_id', estIds);
-      
-    if (!items || items.length === 0) return;
+    // Every item of every bill, or the stock of the rest would silently not be restored.
+    const items = [];
+    for (const ids of chunks(estIds)) {
+      items.push(...await fetchAll(() => supabase
+        .from('estimate_items')
+        .select('*, estimates(bill_number, site_name, type, platform)')
+        .in('estimate_id', ids)
+        .order('id')));
+    }
+
+    if (items.length === 0) return;
 
     const prodMap = await fetchProductMap(items);
 

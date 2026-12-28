@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
+import { fetchAll } from '../lib/fetchAll.js'
 
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 
@@ -24,24 +25,11 @@ export default function ClientSitesList() {
   async function fetchClients() {
     setLoading(true)
     try {
-      const { data: clientsData, error } = await supabase
-        .from('clients')
-          .select('id, name')
-          .eq('platform', activePlatform)
-        
-      if (error) throw error
-
-      const { data: estData } = await supabase
-        .from('estimates')
-          .select('client_name')
-          .eq('platform', activePlatform)
-        .is('client_id', null)
-
-      const { data: sitesData } = await supabase
-        .from('client_sites')
-          .select('client_name')
-          .eq('platform', activePlatform)
-        .is('client_id', null)
+      const [clientsData, estData, sitesData] = await Promise.all([
+        fetchAll(() => supabase.from('clients').select('id, name').eq('platform', activePlatform).order('id')),
+        fetchAll(() => supabase.from('estimates').select('id, client_name').eq('platform', activePlatform).is('client_id', null).order('id')),
+        fetchAll(() => supabase.from('client_sites').select('id, client_name').eq('platform', activePlatform).is('client_id', null).order('id'))
+      ])
 
       const cmap = new Map()
       if (clientsData) {

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { usePlatform, PLATFORM_NAMES } from '../context/PlatformContext'
 import { supabase } from '../lib/supabase'
+import { fetchAll } from '../lib/fetchAll.js'
 import { isFuzzyMatch, rankByMatch } from '../lib/searchUtils'
 
 export default function Catalogue() {
@@ -50,28 +51,22 @@ export default function Catalogue() {
     setLoading(true)
     try {
       // Fetch catalogue items based on tab
-      const { data: catData, error: catError } = await supabase
+      const catData = await fetchAll(() => supabase
         .from('catalogue')
         .select('*')
-          .eq('platform', activePlatform)
-          .eq('is_returned', activeTab === 'Returned')
+        .eq('platform', activePlatform)
+        .eq('is_returned', activeTab === 'Returned')
         .order('lent_date', { ascending: false })
+        .order('id'))
 
-      if (catError) throw catError
       // Lent and Permanent are both "not returned"; entry_type tells them apart (missing = Lent).
       const typeOf = row => (row.entry_type === 'PERMANENT' ? 'Permanent' : 'Lent')
-      setItems((catData || []).filter(row => activeTab === 'Returned' || typeOf(row) === activeTab))
+      setItems(catData.filter(row => activeTab === 'Returned' || typeOf(row) === activeTab))
       setSelectedId(null)
 
       // Fetch inventory list for suggestions from both tables
-      const { data: invData } = await supabase
-        .from('catalogue_items')
-        .select('item_name')
-
-      const { data: allCatData } = await supabase
-        .from('catalogue')
-        .select('inventory_item')
-          .eq('platform', activePlatform)
+      const invData = await fetchAll(() => supabase.from('catalogue_items').select('id, item_name').order('id'))
+      const allCatData = await fetchAll(() => supabase.from('catalogue').select('id, inventory_item').eq('platform', activePlatform).order('id'))
 
       const uniqueNames = new Set()
       if (invData) invData.forEach(d => { if (d.item_name) uniqueNames.add(d.item_name) })

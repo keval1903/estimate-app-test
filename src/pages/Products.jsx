@@ -72,7 +72,7 @@ export default function Products() {
       let hasError = false
       
       while (true) {
-        const { data, error } = await supabase.from('products').select('*').order('product_name').range(from, from + limit - 1)
+        const { data, error } = await supabase.from('products').select('*').order('product_name').order('id').range(from, from + limit - 1)
         if (error) {
           hasError = true
           break
@@ -567,7 +567,7 @@ export default function Products() {
     let from = 0;
     const limit = 1000;
     while (true) {
-      const { data, error } = await supabase.from('products').select('*').range(from, from + limit - 1);
+      const { data, error } = await supabase.from('products').select('*').order('id').range(from, from + limit - 1);
       if (error) {
         showToast('Error fetching database products: ' + error.message, 'error');
         setSaving(false);
@@ -726,7 +726,7 @@ export default function Products() {
     while (true) {
       const { data, error } = await supabase.from('products').select('*')
         .eq(`in_${activePlatform}`, true)
-        .order('product_name').range(from, from + limit - 1)
+        .order('product_name').order('id').range(from, from + limit - 1)
       if (error) { showToast('Error fetching products', 'error'); return }
       if (!data || data.length === 0) break
       allProducts.push(...data)
@@ -743,7 +743,7 @@ export default function Products() {
     let from = 0
     const limit = 1000
     while (true) {
-      const { data, error } = await supabase.from('products').select('*').order('product_name', { ascending: true }).range(from, from + limit - 1)
+      const { data, error } = await supabase.from('products').select('*').order('product_name', { ascending: true }).order('id').range(from, from + limit - 1)
       if (error) {
         showToast('Error fetching products: ' + error.message, 'error')
         return
