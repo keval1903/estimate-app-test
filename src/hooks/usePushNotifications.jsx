@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { bindSubscription } from '../lib/pushSubscription'
 
 function urlB64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - base64String.length % 4) % 4);
@@ -43,15 +44,9 @@ export function usePushNotifications() {
       const subscription = await registration.pushManager.getSubscription()
       
       if (subscription && user) {
-        // Verify it exists in DB for this user
-        const { data } = await supabase
-          .from('push_subscriptions')
-          .select('id')
-          .eq('endpoint', subscription.endpoint)
-          .eq('user_id', user.id)
-          .single()
-
-        setIsSubscribed(!!data)
+        // On for this phone: also save it under this login (another staff member may have turned it on).
+        await bindSubscription(subscription, user.id)
+        setIsSubscribed(true)
       } else {
         setIsSubscribed(false)
       }
@@ -79,16 +74,7 @@ export function usePushNotifications() {
         applicationServerKey: urlB64ToUint8Array(vapidPublicKey)
       })
 
-      const subData = JSON.parse(JSON.stringify(subscription))
-
-      const { error } = await supabase.from('push_subscriptions').upsert({
-        user_id: user.id,
-        endpoint: subData.endpoint,
-        keys_p256dh: subData.keys.p256dh,
-        keys_auth: subData.keys.auth
-      }, { onConflict: 'user_id,endpoint' })
-
-      if (error) throw error
+      await bindSubscription(subscription, user.id)
 
       setIsSubscribed(true)
       return true
