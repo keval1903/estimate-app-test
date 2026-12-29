@@ -48,8 +48,7 @@ function itemLine(it) {
   const pieces = PIECE_TYPES.includes(it.calculation_type_snapshot)
   const qtyVal = pieces ? it.nos : it.quantity
   const qty = qtyVal == null || qtyVal === '' ? '' : (Number(qtyVal) % 1 === 0 ? String(Number(qtyVal)) : Number(qtyVal).toFixed(2))
-  const size = pieces && it.length_snapshot && it.width_snapshot ? ` (${it.length_snapshot} x ${it.width_snapshot})` : ''
-  const label = (it.alternative_code_snapshot || it.product_name_snapshot || '') + size + (it.remark ? ` - ${it.remark}` : '')
+  const label = (it.alternative_code_snapshot || it.product_name_snapshot || '') + (it.remark ? ` - ${it.remark}` : '')
   return { label, qty, unit: pieces ? 'Nos.' : (it.unit_snapshot || ''), rate: num(it.rate), amount: round2(num(it.amount)) }
 }
 
