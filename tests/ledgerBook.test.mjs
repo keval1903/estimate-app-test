@@ -357,3 +357,12 @@ test('a payment at line 24 still fits with its Total on line 25', () => {
   assert.equal(sheets[0].lines.length, 24)
   assert.deepEqual(sheets[0].lines.slice(22).map(l => l.type), ['PAYMENT', 'TOTAL'])
 })
+
+test('item names print as saved: no size added, brackets in the name and remarks stay', () => {
+  const item = (name, extra = {}) => ({ id: name, product_name_snapshot: name, calculation_type_snapshot: 'SQFT', nos: 1, quantity: 20.25, length_snapshot: 6.75, width_snapshot: 3, rate: 102, amount: 2066, ...extra })
+  const row = { kind: 'BILL', ref: 'b1', date: '2026-12-28', debit: 6198, credit: 0 }
+  const items = [item('30MM PINE DOOR (AB GRADE) 81 X 36'), item('MDF E3-HDMR 17MM (850)'), item('PLY (8 x 4)', { remark: 'cut' })]
+  const lines = rowLines(row, { b1: items }).filter(l => l.type === 'ITEM')
+  assert.deepEqual(lines.map(l => l.label), ['30MM PINE DOOR (AB GRADE) 81 X 36', 'MDF E3-HDMR 17MM (850)', 'PLY (8 x 4) - cut'])
+  assert.deepEqual(lines.map(l => [l.qty, l.unit, l.rate, l.amount]), Array(3).fill(['1', 'Nos.', 102, 2066]))
+})
