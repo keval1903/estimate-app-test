@@ -480,7 +480,7 @@ export default function EstimateList() {
                           🖨 Print
                         </button>
                       )}
-                      {role === 'ADMIN' && (
+                      {role === 'ADMIN' && est.type !== 'ESTIMATE' && (
                         <button className="btn btn-danger btn-sm"
                           onClick={(e) => { e.stopPropagation(); setDeleteConfirm(est); }}>
                           🗑
