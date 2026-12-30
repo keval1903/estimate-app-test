@@ -574,7 +574,8 @@ export default function ClientStatement() {
 
   const handleWhatsApp = () => {
     const split = sheetGst === null ? null : splitBalance(sheetClosing, sheetGst)
-    const text = `${client?.name || ''}\n${split ? `Normal: ₹${sideText(split.normal)}\nGST: ₹${sideText(split.gst)}\n` : ''}Total: ₹${money(sheetClosing)}`
+    // Party code only, not the client's name (the name is used only when there is no code).
+    const text = `${client?.party_code?.trim() || client?.name || ''}\n${split ? `Normal: ₹${sideText(split.normal)}\nGST: ₹${sideText(split.gst)}\n` : ''}Total: ₹${money(sheetClosing)}`
     let phone = client?.mobile ? String(client.mobile).replace(/\D/g, '') : ''
     if (phone.length === 10) phone = '91' + phone
     const waUrl = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`
