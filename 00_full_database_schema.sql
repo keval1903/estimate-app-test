@@ -14261,3 +14261,165 @@ GRANT EXECUTE ON FUNCTION public.ccai_portal_admin_site_selection(UUID, UUID) TO
 GRANT EXECUTE ON FUNCTION public.ccai_portal_admin_overview() TO authenticated;
 
 COMMIT;
+
+
+-- =============================================================================
+-- 33. Signature of the person taking delivery (signed on the staff phone at the shop)
+-- Additive only: one new table. No existing table, bill, payment or balance is changed.
+-- One signature per estimate. Staff can add and see it; only an admin can delete it.
+-- Nobody can edit one: to replace it, an admin deletes it and it is taken again.
+-- Run this in the Supabase SQL editor BEFORE deploying the code that uses it. Safe to run twice.
+-- =============================================================================
+
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS public.estimate_signatures (
+    estimate_id    UUID PRIMARY KEY REFERENCES public.estimates(id) ON DELETE CASCADE,
+    signer_name    TEXT NOT NULL CHECK (btrim(signer_name) <> '' AND length(signer_name) <= 100),
+    image          TEXT NOT NULL CHECK (image LIKE 'data:image/png;base64,%' AND length(image) <= 100000),
+    items_snapshot JSONB NOT NULL,              -- what was on the bill when it was signed
+    signed_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    taken_by       UUID DEFAULT auth.uid()      -- staff login that took it
+);
+
+-- Time and staff login are set here, never by the browser. Only estimates can be signed.
+CREATE OR REPLACE FUNCTION public.trg_estimate_signature_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.estimates WHERE id = NEW.estimate_id AND type = 'ESTIMATE') THEN
+        RAISE EXCEPTION 'Only an estimate can be signed.';
+    END IF;
+    NEW.signed_at := now();
+    NEW.taken_by := auth.uid();
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.trg_estimate_signature_guard() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS estimate_signature_guard ON public.estimate_signatures;
+CREATE TRIGGER estimate_signature_guard
+    BEFORE INSERT ON public.estimate_signatures
+    FOR EACH ROW EXECUTE FUNCTION public.trg_estimate_signature_guard();
+
+ALTER TABLE public.estimate_signatures ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.estimate_signatures FROM anon, authenticated;
+GRANT SELECT, INSERT, DELETE ON public.estimate_signatures TO authenticated;
+
+DROP POLICY IF EXISTS estimate_signatures_select ON public.estimate_signatures;
+CREATE POLICY estimate_signatures_select ON public.estimate_signatures
+    FOR SELECT TO authenticated USING (public.is_active_staff());
+
+DROP POLICY IF EXISTS estimate_signatures_insert ON public.estimate_signatures;
+CREATE POLICY estimate_signatures_insert ON public.estimate_signatures
+    FOR INSERT TO authenticated WITH CHECK (public.is_active_staff());
+
+DROP POLICY IF EXISTS estimate_signatures_delete ON public.estimate_signatures;
+CREATE POLICY estimate_signatures_delete ON public.estimate_signatures
+    FOR DELETE TO authenticated USING (public.is_admin());
+
+NOTIFY pgrst, 'reload schema';
+
+COMMIT;
+
+
+-- Item-wise GST and the Normal / GST split of ledger balances.
+--   estimate_items.gst_included   item ticked as GST: its rate already includes GST
+--   payments.gst_amount           GST part of the payment (the rest is Normal)
+--   clients.opening_balance_gst   GST part of the opening balance
+--
+-- Only adds columns and one read-only function. No existing row is changed.
+-- Empty (NULL) means "no GST". The columns stay nullable on purpose: when only some items of a
+-- bill carry the tick, the others are saved as NULL, which a NOT NULL column would refuse.
+-- Run this in Supabase BEFORE deploying the code that uses it. Safe to run again.
+
+BEGIN;
+
+ALTER TABLE public.estimate_items ADD COLUMN IF NOT EXISTS gst_included BOOLEAN;
+ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS gst_amount NUMERIC(12,2);
+ALTER TABLE public.clients ADD COLUMN IF NOT EXISTS opening_balance_gst NUMERIC(12,2);
+
+-- The GST part has the same sign as the payment and is never larger than it.
+ALTER TABLE public.payments DROP CONSTRAINT IF EXISTS payments_gst_amount_check;
+ALTER TABLE public.payments ADD CONSTRAINT payments_gst_amount_check CHECK (
+  gst_amount IS NULL OR gst_amount = 0
+  OR (sign(gst_amount) = sign(amount) AND abs(gst_amount) <= abs(amount))
+);
+
+CREATE INDEX IF NOT EXISTS estimate_items_gst_idx
+  ON public.estimate_items (estimate_id) WHERE gst_included;
+
+-- GST side of the balance, one row per client that has any GST.
+-- Same rules as the ledger: deleted bills still count, returns are taken off, quotations and
+-- archived rows do not count. Same sum as gstBalance() in src/lib/gstSplit.js.
+CREATE OR REPLACE FUNCTION public.client_gst_balances(p_platform TEXT, p_client_id UUID DEFAULT NULL)
+RETURNS TABLE (client_id UUID, gst_balance NUMERIC)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NOT public.is_active_staff() THEN
+    RAISE EXCEPTION 'Staff only';
+  END IF;
+
+  RETURN QUERY
+  SELECT x.cid, SUM(x.amt)::NUMERIC
+  FROM (
+    SELECT c.id AS cid, c.opening_balance_gst AS amt
+    FROM public.clients c
+    WHERE c.platform = p_platform AND c.opening_balance_gst <> 0
+
+    UNION ALL
+    SELECT e.client_id,
+           CASE WHEN e.type IN ('RETURN', 'DELETED_RETURN') THEN -i.amount ELSE i.amount END
+    FROM public.estimate_items i
+    JOIN public.estimates e ON e.id = i.estimate_id
+    WHERE i.gst_included AND e.platform = p_platform AND e.client_id IS NOT NULL
+      AND e.is_archived IS NOT TRUE AND e.type <> 'QUOTATION'
+
+    UNION ALL
+    SELECT p.client_id, -p.gst_amount
+    FROM public.payments p
+    WHERE p.platform = p_platform AND p.gst_amount <> 0 AND p.is_archived IS NOT TRUE
+  ) x
+  WHERE p_client_id IS NULL OR x.cid = p_client_id
+  GROUP BY x.cid;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.client_gst_balances(TEXT, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.client_gst_balances(TEXT, UUID) TO authenticated;
+
+COMMIT;
+
+
+-- =============================================================================
+-- 35. Signatures on quotations too (33_delivery_signatures.sql allowed estimates only)
+-- Replaces one check function. No table, bill, payment or existing signature is changed.
+-- A signature stays with the bill when a quotation is dispatched and becomes an estimate.
+-- Run after 33, in the Supabase SQL editor, BEFORE deploying the code. Safe to run twice.
+-- =============================================================================
+
+CREATE OR REPLACE FUNCTION public.trg_estimate_signature_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.estimates
+        WHERE id = NEW.estimate_id AND type IN ('ESTIMATE', 'QUOTATION')
+    ) THEN
+        RAISE EXCEPTION 'Only a quotation or an estimate can be signed.';
+    END IF;
+    NEW.signed_at := now();
+    NEW.taken_by := auth.uid();
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.trg_estimate_signature_guard() FROM PUBLIC, anon, authenticated;
