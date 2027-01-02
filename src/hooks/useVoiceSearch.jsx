@@ -92,5 +92,14 @@ export function useVoiceSearch({ onInterim, onResult, onMessage, language = 'en-
 
   const stopListening = useCallback(() => { recognitionRef.current?.stop() }, [])
 
-  return { isListening, error, startListening, stopListening }
+  // Switch the microphone off and ignore what was heard.
+  const cancelListening = useCallback(() => {
+    const r = recognitionRef.current
+    if (!r) return
+    recognitionRef.current = null
+    setIsListening(false)
+    r.abort()
+  }, [])
+
+  return { isListening, error, startListening, stopListening, cancelListening }
 }

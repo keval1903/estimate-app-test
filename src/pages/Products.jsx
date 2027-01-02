@@ -822,9 +822,9 @@ export default function Products() {
               type="button"
               className={`btn btn-ghost btn-sm ${isListening ? 'listening pulse-mic' : ''}`}
               style={{ color: isListening ? 'var(--danger-color)' : 'var(--text-muted)' }}
-              onPointerDown={(e) => { 
-                e.preventDefault();
-                e.stopPropagation();
+              onPointerDown={e => e.preventDefault()}
+              // On click, not on press: closing the keyboard moves the page under the finger.
+              onClick={() => {
                 if (isListening) { stopListening(); return }
                 if (window.matchMedia('(pointer: coarse)').matches) searchInputRef.current?.blur() // close the keyboard
                 startListening(); 

@@ -400,7 +400,7 @@ export default function CreateEstimate() {
   const hideSuggestionsTimer = useRef(null)
   const [closestOnly, setClosestOnly] = useState(false) // nothing matched: the list shows the closest products
   const voiceIndex = useMemo(() => buildVoiceIndex(searchOptions.map(p => p.display_label || p.product_name)), [searchOptions])
-  const { isListening, startListening, stopListening, error: voiceError } = useVoiceSearch({
+  const { isListening, startListening, stopListening, cancelListening, error: voiceError } = useVoiceSearch({
     onInterim: text => setProductSearch(text),
     onResult: alternatives => {
       clearTimeout(hideSuggestionsTimer.current) // from closing the keyboard when the mic was tapped
@@ -410,6 +410,16 @@ export default function CreateEstimate() {
       if (!window.matchMedia('(pointer: coarse)').matches) productInputRef.current?.focus()
     },
     onMessage: msg => showToast(msg, 'error', 4000)
+  })
+  // The microphone never stays on behind a closed Add Item box.
+  useEffect(() => { if (!showItemModal) cancelListening() }, [showItemModal, cancelListening])
+
+  // A box closes only when the tap both starts and ends outside it. When the keyboard closes, the
+  // box moves under the finger, and a tap that began on a button could end on the dark area.
+  const pressedOutside = useRef(false)
+  const closeOnOutsideTap = close => ({
+    onPointerDownCapture: e => { pressedOutside.current = e.target === e.currentTarget },
+    onClick: e => { if (e.target === e.currentTarget && pressedOutside.current) close() }
   })
 
   // ── Clients Data ──
@@ -2194,7 +2204,7 @@ export default function CreateEstimate() {
 
       {/* ── Item Add/Edit Modal ── */}
       {showItemModal && (
-        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowItemModal(false)}>
+        <div className="modal-overlay" {...closeOnOutsideTap(() => setShowItemModal(false))}>
           <div className="modal-box">
             <div className="modal-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -2263,9 +2273,9 @@ export default function CreateEstimate() {
                       type="button"
                       className={`btn btn-ghost btn-sm ${isListening ? 'listening pulse-mic' : ''}`}
                       style={{ position: 'absolute', right: 4, padding: '4px 8px', color: isListening ? 'var(--danger-color)' : 'var(--text-muted)' }}
-                      onPointerDown={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
+                      onPointerDown={e => e.preventDefault()}
+                      // On click, not on press: closing the keyboard moves the page under the finger.
+                      onClick={() => {
                         if (isListening) { stopListening(); return }
                         if (window.matchMedia('(pointer: coarse)').matches) productInputRef.current?.blur() // close the keyboard
                         startListening();
@@ -2560,7 +2570,7 @@ export default function CreateEstimate() {
 
       {/* ── Create Product Modal ── */}
       {showProductModal && (
-        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowProductModal(false)} style={{ zIndex: 1100 }}>
+        <div className="modal-overlay" {...closeOnOutsideTap(() => setShowProductModal(false))} style={{ zIndex: 1100 }}>
           <div className="modal-box">
             <div className="modal-title">
               <span>Add New Product</span>
