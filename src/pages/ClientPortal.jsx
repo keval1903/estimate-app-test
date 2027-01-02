@@ -1,4 +1,6 @@
-// Client Portal (admin, CCAI only): every client portal login in one place.
+// Client Portal (CCAI only): every client portal login in one place.
+// Admin and staff see the list and each client's sites; only an admin manages logins
+// (staff get no "Give access" button and no login box; the edge function is admin-only).
 //   /ccai/client-portal            list of logins + give a new client access
 //   /ccai/client-portal/:clientId  that client's login box and site-wise view (what they see)
 // Needs 29–32. Each client has at most one login and sees only their own data.
@@ -45,20 +47,21 @@ export default function ClientPortal() {
     </div>
   )
 
-  if (role !== 'ADMIN' || activePlatform !== 'ccai') {
-    return <div className="app-container">{header}<div className="page"><div className="card">Only an admin on CCAI can open the client portal page.</div></div></div>
+  const isAdmin = role === 'ADMIN'
+  if ((role !== 'ADMIN' && role !== 'STAFF') || activePlatform !== 'ccai') {
+    return <div className="app-container">{header}<div className="page"><div className="card">The client portal page is for CCAI only.</div></div></div>
   }
   return (
     <div className="app-container">
       {header}
       <div className="page">
-        {clientId ? <ClientDetail clientId={clientId} /> : <PortalList />}
+        {clientId ? <ClientDetail clientId={clientId} isAdmin={isAdmin} /> : <PortalList isAdmin={isAdmin} />}
       </div>
     </div>
   )
 }
 
-function PortalList() {
+function PortalList({ isAdmin }) {
   const navigate = useNavigate()
   const { activePlatform } = usePlatform()
   const [logins, setLogins] = useState(null)
@@ -79,7 +82,7 @@ function PortalList() {
         setLogins(ov.data || [])
         setClients(cl)
       } catch (e) {
-        setError(/function|does not exist/i.test(e.message || '') ? 'Run 32_ccai_portal_admin_view.sql in Supabase first.' : (e.message || 'Could not load.'))
+        setError(/function|does not exist/i.test(e.message || '') ? 'Run 32 and 36 (ccai portal SQL) in Supabase first.' : (e.message || 'Could not load.'))
       }
     })()
   }, [])
@@ -103,7 +106,7 @@ function PortalList() {
         One login per client.
       </div>
 
-      {!adding
+      {!isAdmin ? null : !adding
         ? <button className="btn btn-primary" style={{ width: '100%', marginBottom: 14 }} onClick={() => setAdding(true)}>+ Give a client portal access</button>
         : (
           <div className="card">
@@ -147,7 +150,7 @@ function PortalList() {
   )
 }
 
-function ClientDetail({ clientId }) {
+function ClientDetail({ clientId, isAdmin }) {
   const [client, setClient] = useState(undefined)
 
   useEffect(() => {
@@ -162,7 +165,7 @@ function ClientDetail({ clientId }) {
       <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 10 }}>
         {client.name} {client.party_code && <span style={{ fontSize: 14, color: 'var(--text-muted)', fontWeight: 500 }}>· {client.party_code}</span>}
       </div>
-      <CcaiPortalAccess client={client} />
+      {isAdmin && <CcaiPortalAccess client={client} />}
       <PortalSiteView clientId={client.id} />
     </>
   )

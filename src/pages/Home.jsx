@@ -142,6 +142,30 @@ export default function Home() {
           </div>
         </button>
 
+        <button className="home-btn" onClick={() => navigate(`/${activePlatform}/clients`)}>
+          <div className="home-btn-icon" style={{ background: '#e0e7ff' }}>👥</div>
+          <div>
+            <div className="home-btn-text">CLIENTS & LEDGER</div>
+            <div className="home-btn-sub">Manage client profiles, payments & balances</div>
+          </div>
+        </button>
+
+        <button className="home-btn" onClick={() => navigate(`/${activePlatform}/client-sites`)}>
+          <div className="home-btn-icon" style={{ background: '#fef3c7' }}>🏗️</div>
+          <div>
+            <div className="home-btn-text">SITE DETAILS & SELECTION SHEETS</div>
+            <div className="home-btn-sub">Manage client sites, material details, and selection sheets</div>
+          </div>
+        </button>
+
+        <button className="home-btn" onClick={() => navigate(`/${activePlatform}/outstanding`)}>
+          <div className="home-btn-icon" style={{ background: '#fee2e2' }}>💰</div>
+          <div>
+            <div className="home-btn-text">OUTSTANDING</div>
+            <div className="home-btn-sub">Amounts due from Ledger and Short term clients</div>
+          </div>
+        </button>
+
         <button className="home-btn" onClick={() => navigate(`/${activePlatform}/products`)}>
           <div className="home-btn-icon" style={{ background: '#dbeafe' }}>📦</div>
           <div>
@@ -159,29 +183,8 @@ export default function Home() {
           </div>
         </button>
 
-        <button className="home-btn" onClick={() => navigate(`/${activePlatform}/client-sites`)}>
-          <div className="home-btn-icon" style={{ background: '#fef3c7' }}>🏗️</div>
-          <div>
-            <div className="home-btn-text">SITE DETAILS & SELECTION SHEETS</div>
-            <div className="home-btn-sub">Manage client sites, material details, and selection sheets</div>
-          </div>
-        </button>
 
-        <button className="home-btn" onClick={() => navigate(`/${activePlatform}/clients`)}>
-          <div className="home-btn-icon" style={{ background: '#e0e7ff' }}>👥</div>
-          <div>
-            <div className="home-btn-text">CLIENTS & LEDGER</div>
-            <div className="home-btn-sub">Manage client profiles, payments & balances</div>
-          </div>
-        </button>
 
-        <button className="home-btn" onClick={() => navigate(`/${activePlatform}/outstanding`)}>
-          <div className="home-btn-icon" style={{ background: '#fee2e2' }}>💰</div>
-          <div>
-            <div className="home-btn-text">OUTSTANDING</div>
-            <div className="home-btn-sub">Amounts due from Ledger and Short term clients</div>
-          </div>
-        </button>
 
         <button className="home-btn" onClick={() => navigate(`/${activePlatform}/stock-report?tab=reorder`)}>
           <div className="home-btn-icon" style={{ background: '#fee2e2' }}>⚠️</div>
@@ -237,7 +240,7 @@ export default function Home() {
           </button>
         )}
 
-        {role === 'ADMIN' && activePlatform === 'ccai' && (
+        {(role === 'ADMIN' || role === 'STAFF') && activePlatform === 'ccai' && (
           <button className="home-btn" onClick={() => navigate(`/${activePlatform}/client-portal`)}>
             <div className="home-btn-icon" style={{ background: '#fdf6e3' }}>🔑</div>
             <div>

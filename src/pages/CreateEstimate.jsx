@@ -1963,6 +1963,18 @@ export default function CreateEstimate() {
                   </div>
                 )}
               </div>
+              {(() => {
+                // Ledger client picked: open their statement (the draft is saved, Back returns here).
+                const cName = clientName.trim().toUpperCase()
+                const ledgerClient = clientCategory === 'LEDGER' && cName
+                  ? allClients.find(c => c.id && c.category === 'LEDGER' && c.name.toUpperCase() === cName) : null
+                return ledgerClient ? (
+                  <button type="button" className="btn btn-sm btn-secondary" style={{ marginTop: 6 }}
+                    onClick={() => navigate(`/${activePlatform}/clients/${ledgerClient.id}/statement`)}>
+                    📄 Statement
+                  </button>
+                ) : null
+              })()}
             </div>
             <div className="field">
               <label>Mobile (M.)</label>
