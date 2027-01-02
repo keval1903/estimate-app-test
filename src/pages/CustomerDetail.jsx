@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { fetchAll } from '../lib/fetchAll.js'
 import { useAuth } from '../context/AuthContext';
@@ -33,13 +33,15 @@ const getStaffDisplayCode = (item, enq) => {
 
 function CustomerDetail() {
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  const wantedEnquiry = searchParams.get('enquiry'); // from a notification
   const navigate = useNavigate();
   const { role } = useAuth();
   const isStaff = role === 'STAFF' || role === 'ADMIN';
   const { activePlatform } = usePlatform();
   
   const [customer, setCustomer] = useState(null);
-  const [activeTab, setActiveTab] = useState('ENQUIRIES'); // ENQUIRIES, ORDERS, CHAT, ACCOUNT
+  const [activeTab, setActiveTab] = useState(searchParams.get('tab') === 'chat' ? 'CHAT' : 'ENQUIRIES'); // ENQUIRIES, ORDERS, CHAT, ACCOUNT
   const [enquiries, setEnquiries] = useState([]);
   const [orders, setOrders] = useState([]);
   const [messages, setMessages] = useState([]);
@@ -181,6 +183,21 @@ function CustomerDetail() {
   useEffect(() => {
     if (id) fetchData();
   }, [id]);
+
+  // Opened from a notification: show the right tab and move to that enquiry, once.
+  const shownWantedRef = useRef(null);
+  const [wantedMissing, setWantedMissing] = useState(false);
+  useEffect(() => {
+    if (loading || !customer || !wantedEnquiry || shownWantedRef.current === wantedEnquiry) return;
+    shownWantedRef.current = wantedEnquiry;
+    const isOrder = orders.some(o => o.id === wantedEnquiry);
+    setWantedMissing(!isOrder && !enquiries.some(e => e.id === wantedEnquiry));
+    if (isOrder) setActiveTab('ORDERS');
+    setTimeout(() => document.getElementById(`enquiry-${wantedEnquiry}`)?.scrollIntoView({ block: 'start' }), 100);
+  }, [loading, customer, wantedEnquiry, orders, enquiries]);
+  const wantedStyle = enquiryId => ({
+    scrollMarginTop: 80, ...(enquiryId === wantedEnquiry ? { outline: '3px solid var(--accent)' } : {})
+  });
 
   const handleRealtimeUpdate = useCallback((type, payload) => {
     if (payload.new && payload.new.code_finder_user_id === id) {
@@ -535,10 +552,15 @@ function CustomerDetail() {
         </div>
 
         <div>
+          {wantedMissing && activeTab !== 'CHAT' && (
+            <div style={{ padding: '10px 12px', marginBottom: 12, borderRadius: 8, background: '#fffbeb', color: '#b45309', fontSize: 14 }}>
+              That enquiry is no longer in the list. It may have been cancelled.
+            </div>
+          )}
           {activeTab === 'ENQUIRIES' && (
             <div>
               {enquiries.map(enq => (
-                <div key={enq.id} className="card">
+                <div key={enq.id} id={`enquiry-${enq.id}`} className="card" style={wantedStyle(enq.id)}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
                     <div>
                       <div style={{ fontWeight: 'bold', fontSize: '18px' }}>Enquiry #{enq.enquiry_number}</div>
@@ -666,7 +688,7 @@ function CustomerDetail() {
           {activeTab === 'ORDERS' && (
             <div>
               {orders.map(ord => (
-                <div key={ord.id} className="card">
+                <div key={ord.id} id={`enquiry-${ord.id}`} className="card" style={wantedStyle(ord.id)}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
                     <div>
                       <div style={{ fontWeight: 'bold', fontSize: '18px' }}>Order #{ord.enquiry_number}</div>

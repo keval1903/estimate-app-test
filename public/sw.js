@@ -13,7 +13,9 @@ self.addEventListener('push', function(event) {
     icon: '/icons/icon-192.png',
     badge: '/icons/badge-96.png',
     data: { url: data.url || '/' },
-    tag: data.tag || 'default'
+    tag: data.tag || 'default',
+    // Same tag = replaces the older notification. Without this it would do so silently.
+    renotify: true
   }
 
   event.waitUntil(

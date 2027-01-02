@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
 import { checkSessionExpiry, getNext5AM } from '../lib/sessionExpiry'
+import { keepPushOn } from '../lib/pushSubscription'
 
 const AuthContext = createContext()
 
@@ -117,19 +118,7 @@ export function AuthProvider({ children }) {
           }
           keysToRemove.forEach(k => localStorage.removeItem(k))
 
-          // Unsubscribe from push notifications on this device
-          if ('serviceWorker' in navigator && 'PushManager' in window) {
-            try {
-              const registration = await navigator.serviceWorker.ready;
-              const subscription = await registration.pushManager.getSubscription();
-              if (subscription) {
-                await subscription.unsubscribe();
-                await supabase.from('push_subscriptions').delete().eq('endpoint', subscription.endpoint);
-              }
-            } catch (err) {
-              console.error('Failed to unsubscribe push on logout:', err);
-            }
-          }
+          // Notifications stay on after signing out (see lib/pushSubscription.js).
 
           if (mounted) {
             setUser(null)
@@ -179,6 +168,11 @@ export function AuthProvider({ children }) {
       subscription.unsubscribe();
     }
   }, [])
+
+  const staffId = role === 'ADMIN' || role === 'STAFF' ? user?.id : null
+  useEffect(() => {
+    if (staffId) keepPushOn(staffId)
+  }, [staffId])
 
   // Broadcast presence when user is logged in
   useEffect(() => {
