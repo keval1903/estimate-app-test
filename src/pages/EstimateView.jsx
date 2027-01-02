@@ -11,6 +11,7 @@ import { askDeliveryName, saveDeliveryName } from '../lib/deliveryName.js'
 import { linkEstimateSite } from '../lib/siteLink.js'
 import { fetchProductMap } from '../lib/stockUtils.js'
 import DeliverySignature from '../components/DeliverySignature.jsx'
+import EstimateHistory from '../components/EstimateHistory.jsx'
 
 
 function getInternalItemName(item, docType) {
@@ -34,6 +35,7 @@ export default function EstimateView() {
   const [items, setItems] = useState([])
   const [clientBalance, setClientBalance] = useState(0)
   const [statementEnabled, setStatementEnabled] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState('')
   const [paperSize, setPaperSize] = useState('a5')
@@ -600,6 +602,7 @@ export default function EstimateView() {
         )}
         <button className="btn btn-secondary btn-sm"
           onClick={() => navigate(`/${activePlatform}/estimate/edit/${id}`)}>✏️ Edit</button>
+        <button className="btn btn-secondary btn-sm" onClick={() => setShowHistory(true)}>🕘 History</button>
         <button className="btn btn-secondary btn-sm"
           onClick={() => navigate(`/${activePlatform}/estimate/new`, { state: { copyFromId: id } })}>📋 Copy</button>
         <button className="btn btn-primary btn-sm"
@@ -986,6 +989,7 @@ export default function EstimateView() {
         }
       `}</style>
 
+      {showHistory && <EstimateHistory estimateId={id} onClose={() => setShowHistory(false)} />}
       {ToastEl}
     </div>
   )

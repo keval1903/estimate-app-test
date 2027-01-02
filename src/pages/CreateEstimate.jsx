@@ -108,7 +108,7 @@ function getInternalItemName(item, docType) {
 export default function CreateEstimate() {
   const navigate = useNavigate()
   const { activePlatform } = usePlatform()
-  const { alias } = useAuth()
+  const { alias, role } = useAuth()
   const { id } = useParams()
   const isEdit = Boolean(id)
   const { showToast, ToastEl } = useToast()
@@ -616,7 +616,7 @@ export default function CreateEstimate() {
 
     // Load clients for autocomplete
     async function loadClientNames() {
-      const cData = await fetchAll(() => supabase.from('clients').select('id, name, mobile, client_type, maintain_ledger').eq('platform', activePlatform).order('id'))
+      const cData = await fetchAll(() => supabase.from('clients').select('id, name, mobile, client_type, maintain_ledger, ledger_sheet_enabled').eq('platform', activePlatform).order('id'))
         .catch(e => { console.error('Error loading clients', e); return [] })
       // Every bill's client name (paged: one request returns at most 1000 rows).
       const eData = []
@@ -634,7 +634,7 @@ export default function CreateEstimate() {
       savedCategoryNamesRef.current = new Set(catByName.keys())
       const cmap = new Map()
       if (cData) cData.forEach(c => {
-        if (c.name) cmap.set(c.name.trim().toUpperCase(), { id: c.id, mobile: c.mobile || '', type: c.client_type || 'GREEN', ledger: c.maintain_ledger !== false })
+        if (c.name) cmap.set(c.name.trim().toUpperCase(), { id: c.id, mobile: c.mobile || '', type: c.client_type || 'GREEN', ledger: c.maintain_ledger !== false, statement: c.ledger_sheet_enabled === true })
       })
       eData.forEach(e => {
         if (e.client_name) {
@@ -643,7 +643,7 @@ export default function CreateEstimate() {
         }
       })
       const merged = Array.from(cmap.entries()).map(([name, val]) => ({
-        name, id: val.id, mobile: val.mobile, type: val.type,
+        name, id: val.id, mobile: val.mobile, type: val.type, statement: !!val.statement,
         category: val.ledger ? 'LEDGER' : (catByName.get(name) === 'SHORT_TERM' ? 'SHORT_TERM' : 'IMMEDIATE')
       })).sort((a, b) => a.name.localeCompare(b.name))
       setAllClients(merged)
@@ -1171,8 +1171,8 @@ export default function CreateEstimate() {
     setTimeout(() => productInputRef.current?.focus(), 100)
   }
 
-  function openEditItem(idx) {
-    const it = items[idx]
+  function openEditItem(idx, itemOverride) {
+    const it = itemOverride || items[idx]
     const p = allProducts.find(prod => prod.id === it.product_id)
     const baseRate = p ? (parseFloat(p.rate) || parseFloat(it.rate)) : parseFloat(it.rate)
     const discPercent = it.discount_percent !== undefined && it.discount_percent !== '' ? it.discount_percent : 0
@@ -1403,6 +1403,15 @@ export default function CreateEstimate() {
 
   function removeItem(idx) {
     setItems(prev => prev.filter((_, i) => i !== idx))
+  }
+
+  // Copy an item: the copy goes right below it (new row, no saved id) and opens for editing.
+  function copyItem(idx) {
+    const { id: _savedId, ...rest } = items[idx] // eslint-disable-line no-unused-vars
+    const copy = { ...rest }
+    setItems(prev => [...prev.slice(0, idx + 1), copy, ...prev.slice(idx + 1)])
+    openEditItem(idx + 1, copy)
+    showToast('Item copied — change what you need')
   }
 
   // ── Generate / Save Estimate ──
@@ -1991,7 +2000,9 @@ export default function CreateEstimate() {
                 const cName = clientName.trim().toUpperCase()
                 const ledgerClient = clientCategory === 'LEDGER' && cName
                   ? allClients.find(c => c.id && c.category === 'LEDGER' && c.name.toUpperCase() === cName) : null
-                return ledgerClient ? (
+                // Same rule as the statement page: admins always, staff only if it is switched on.
+                const canSee = ledgerClient && (role === 'ADMIN' || (role === 'STAFF' && ledgerClient.statement))
+                return canSee ? (
                   <button type="button" className="btn btn-sm btn-secondary" style={{ marginTop: 6 }}
                     onClick={() => navigate(`/${activePlatform}/clients/${ledgerClient.id}/statement`)}>
                     📄 Statement
@@ -2107,6 +2118,7 @@ export default function CreateEstimate() {
                 </label>
               )}
               <button className="btn btn-secondary btn-sm" onClick={() => openEditItem(idx)}>✏️ Edit</button>
+              <button className="btn btn-secondary btn-sm" onClick={() => copyItem(idx)}>📋 Copy</button>
               <button className="btn btn-danger btn-sm" onClick={() => removeItem(idx)}>🗑 Remove</button>
             </div>
           </div>
